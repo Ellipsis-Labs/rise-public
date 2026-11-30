@@ -3,6 +3,23 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.10.3 - 2026-11-30
+
+Source Phoenix commit: `b8f0a5c04cb6900070ba72e2c762dcdc54cc55d6`
+
+### Summary
+- Fixed `math` `Price::to_ticks` for markets with negative `base_lot_decimals`. The base-units-per-lot factor is now applied before the price is rescaled to quote lots. Before, sub-quote-lot digits were floored away first, so prices could be quantized to coarser tick multiples. For example, `4_853_995e-9` with tick size 10 and `base_lot_decimals = -2` now gives 48,539 ticks instead of 48,530. This now matches the on-chain conversion.
+- Added `Price::to_scaled_value_with_multiplier(target_decimals, multiplier)` to `math`. It applies a multiplier before rescaling, using a `u128` intermediate. `Price::to_scaled_value` now delegates to it, and it computes the same values as before.
+- Bumped all Rise Rust crates (`sdk`, `api`, `core`, `accounts`, `events`, `ix`, `math`, `types`, `cli`, `litesvm-test`) to `0.10.3`. The workspace `utoipa` dependency moved from 5.x to 6.0, and `solana-pubkey` resolves to 4.2.1 in the lockfile.
+
+### Breaking Changes
+- None identified in the synced diff. No public items were removed or renamed. Only the `utoipa` requirement in the workspace manifest changed, and it is not a public API of the Rise crates. `Price::to_ticks` returns different values for negative-`base_lot_decimals` markets, but the new values are the correct ones.
+
+### Consumer Notes
+- Anything that stored or compared tick values computed with the old `Price::to_ticks` on negative-`base_lot_decimals` markets (for example, low-priced assets such as PUMP) may see different results after upgrading. Recompute those values rather than reusing cached ones.
+- `Price::to_ticks` and `to_scaled_value*` now fail with `MathError::Overflow` only when the final result does not fit in `u64`. Intermediate products no longer overflow.
+- The `utoipa` 6.0 bump may affect consumers that also depend on `utoipa` and derive schemas for Rise types, so check that your `utoipa` versions line up. The lockfile changes (`quinn-*`, `windows-sys`, `getrandom`) only touch transitive dependencies.
+
 ## v0.10.2 - 2026-11-13
 
 Source Phoenix commit: `c464b5a9649ead1a6da5f479724fe0eab343a5a1`
