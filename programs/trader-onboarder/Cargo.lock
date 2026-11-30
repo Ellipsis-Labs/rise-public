@@ -1367,9 +1367,9 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -2442,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "phoenix-rise-accounts",
  "phoenix-rise-api",
@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-accounts"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "borsh",
  "bs58",
@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-api"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64",
  "bytemuck",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-ix"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-litesvm-test"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64",
  "borsh",
@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-math"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-types"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "phoenix-rise-math",
@@ -5806,9 +5806,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
