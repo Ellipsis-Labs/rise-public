@@ -3,6 +3,26 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.10.0 - 2026-11-30
+
+Source Phoenix commit: `8c1f1c68980a84bff265414aaebf841ed0ba3b82`
+
+### Summary
+
+- Adds display-name subscription helpers to the TypeScript WebSocket facade: `marketStatsV2ByDisplayName(names, markets, signal?)` and `marketStatsByDisplayName(name, markets, signal?)`.
+- Both helpers resolve display names such as `BONK` to canonical symbols such as `kBONK` when you subscribe. The resulting stream delivers the canonical symbol throughout.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- Pass the markets from the current HTTP or WebSocket exchange snapshot, for example `streams.marketStatsV2ByDisplayName("BONK", snapshot.markets)`. `marketStatsV2ByDisplayName` accepts one name or an array of names.
+- Matching trims whitespace and ignores ASCII case. Each name must match exactly one market's display name. Unknown or ambiguous names throw `Expected one market with display name '<name>'` when you call the helper.
+- The `PhoenixWsClient` interface now includes the two new members. Code that implements or mocks that interface by hand must add them to keep compiling.
+- The package version is now `0.10.0`.
+
 ## v0.9.0 - 2026-11-30
 
 Source Phoenix commit: `1d2843be9ac9c4a057f881869630cfd10f4eda1c`
