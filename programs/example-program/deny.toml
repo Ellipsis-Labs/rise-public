@@ -28,6 +28,9 @@ name          = "ring"
 
 [advisories]
 ignore = [
+  # Solana dependencies require curve25519-dalek 4.x.
+  # In 4.1.3 the affected AVX-512 backend requires a nightly x86_64 build.
+  "RUSTSEC-2026-0620",
   # Temporary transitive exception: Solana's elliptic-curve 0.13 requires
   # crypto-bigint ^0.5; the fix requires >=0.7.6, outside that version range.
   # Remove this when these parents support a patched crypto-bigint release.
@@ -44,3 +47,8 @@ ignore = [
   "RUSTSEC-2026-0186", # memmap2 0.5.10 forced by Solana 2.x solana-genesis-config; no compatible 0.9.x upgrade available
 ]
 unmaintained = 'workspace'
+
+[bans]
+deny = [
+  { name = "curve25519-dalek", version = ">=5.0.0, <5.1.0", reason = "RUSTSEC-2026-0620: AVX-512 can also be enabled on stable in 5.0.0" },
+]

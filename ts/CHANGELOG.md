@@ -3,6 +3,27 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.11.0 - 2026-11-30
+
+Source Phoenix commit: `3a13a7e663508a7086aab0f03414335dc5026a60`
+
+### Summary
+
+- `TraderFundingHistoryResponse` events now include `subaccountIndex` (integer), so you can tell which subaccount each funding payment belongs to.
+- New exports from the public API schemas entrypoint: `TraderFundingHistoryEvent` (type) and `TraderFundingHistoryEventSchema`.
+- `TraderFundingHistoryResponseSchema` now validates events against `TraderFundingHistoryEventSchema` instead of reusing `FundingHourlyHistoryResponseSchema`.
+
+### Breaking Changes
+
+- `TraderFundingHistoryResponse` is no longer an alias of `FundingHourlyHistoryResponse`. It is now its own interface whose `events` are `TraderFundingHistoryEvent[]`. Each event is a `FundingHourlyEvent` plus a required `subaccountIndex: number`. Code that assigns a trader funding history response to a `FundingHourlyHistoryResponse`-typed value still compiles, because the new type is a subtype. Code that builds a `TraderFundingHistoryResponse` by hand, for example in mocks or fixtures, must now supply `subaccountIndex` on every event.
+- `TraderFundingHistoryResponseSchema` now rejects events that lack an integer `subaccountIndex`. Older payloads or mocks without the field will fail parsing.
+
+### Consumer Notes
+
+- Update any test fixtures or mocks of trader funding history to include `subaccountIndex`.
+- `FundingHourlyEventSchema` and `FundingHourlyHistoryResponseSchema` are unchanged in behavior. The shared event mapping was only refactored internally.
+- The synced diff also changes Rust lockfiles and `deny.toml` files under `programs/`. These are example and program dependency updates, not part of the `@ellipsis-labs/rise` package, and they need no consumer action.
+
 ## v0.10.0 - 2026-11-30
 
 Source Phoenix commit: `8c1f1c68980a84bff265414aaebf841ed0ba3b82`

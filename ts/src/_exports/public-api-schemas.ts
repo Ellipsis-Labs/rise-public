@@ -182,6 +182,8 @@ export {
   FundingRatePointSchema,
   type GlobalFeeView,
   GlobalFeeViewSchema,
+  type TraderFundingHistoryEvent,
+  TraderFundingHistoryEventSchema,
   type TraderFundingHistoryRequest,
   type TraderFundingHistoryResponse,
   TraderFundingHistoryResponseSchema,
