@@ -3,6 +3,25 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.8.5 - 2026-11-30
+
+Source Phoenix commit: `b8f0a5c04cb6900070ba72e2c762dcdc54cc55d6`
+
+### Summary
+
+- Version bump to `0.8.5`. The synced diff has no changes to `ts/src`, public exports, or package entrypoints.
+- The only TypeScript change is new test coverage for `priceUsdToTicksWithMarketParams` on markets with negative `baseLotsDecimals`. The tests expect exact floor conversion with no intermediate rounding to micro-USD. For example, `"0.00001146"` with `tickSize: 1` and `baseLotsDecimals: -4` expects `114600` ticks. Non-negative decimals (BTC-like, DOGE-like) still floor to the tick boundary.
+- The Cargo.lock changes under `programs/` are Rust crate bumps (`0.10.2` to `0.10.3`) in example and program lockfiles. They don't affect the npm package.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- The diff contains no implementation change to the price conversion, so this release's behavior change for `priceUsdToTicksWithMarketParams` can't be confirmed from it. Reviewer: if the conversion fix shipped in this release, add a note that tick results for ultra-low-priced markets (negative `baseLotsDecimals`) may differ from earlier versions. Otherwise, leave this entry as is.
+- No migration steps are needed for Node, Bun, browser, or ESM/CJS consumers based on this diff.
+
 ## v0.8.4 - 2026-11-30
 
 Source Phoenix commit: `33293120bd9f37cd98b02887d6b4b7e70f8f8e6e`
