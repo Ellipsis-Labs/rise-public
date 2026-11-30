@@ -39,7 +39,6 @@ const DEFER_CONNECT_FOR_SESSION_OWNER = Symbol(
   "defer-connect-for-session-owner"
 );
 const AUTH_REQUIRED_SUBSCRIPTION_CHANNELS: ReadonlySet<string> = new Set([
-  "events",
   "notifications",
   "trader",
   "traderVolume",
