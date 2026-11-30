@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.9.0 - 2026-11-30
+
+Source Phoenix commit: `1d2843be9ac9c4a057f881869630cfd10f4eda1c`
+
+### Summary
+
+- Bumps `@ellipsis-labs/rise` to `0.9.0`.
+- Initial margin and liquidation calculations now reserve only the larger of the bid-side and ask-side adverse-fill loss for resting limit orders. Before, they added the two together. Accounts with adverse orders on both sides will now see a lower initial margin requirement. For example, losses of 10,000 and 5,000 now reserve 10,000, not 15,000.
+- The `Trader` account decoder no longer reads a `withdrawQueueNode` field. The bytes are now decoded as 8 bytes of padding. The change affects field decoding only.
+- The WebSocket client no longer treats `events` as a known subscription channel. It is removed from the auth-required channel list and from the subscription identity field map.
+
+### Breaking Changes
+
+- `Trader.withdrawQueueNode` (`number | null`) is removed from the `Trader` type and from decoded account output. Remove any code that reads it.
+- `{ channel: "events" }` is no longer handled by the WebSocket client's subscription identity or auth logic. Remove any `events` subscriptions.
+- `initialMargin` values and liquidation-price results can change for accounts with adverse resting orders on both sides. Re-check any thresholds or UI logic that depended on the old summed reserve.
+
+### Consumer Notes
+
+- Re-run tests that snapshot or compare decoded `Trader` accounts. The `withdrawQueueNode` key no longer appears.
+- Compare margin and liquidation outputs against your own expectations before upgrading if you gate trading or risk checks on them.
+- The change to the margin reserve is in `ts/src/margin/compute.ts` and `ts/src/margin/liquidation.ts`.
+
 ## v0.8.5 - 2026-11-30
 
 Source Phoenix commit: `b8f0a5c04cb6900070ba72e2c762dcdc54cc55d6`
