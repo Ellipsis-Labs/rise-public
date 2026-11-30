@@ -2862,7 +2862,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2889,7 +2889,7 @@ dependencies = [
  "solana-compute-budget-interface",
  "solana-instruction",
  "solana-keypair",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-signer",
  "solana-transaction",
@@ -2902,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-accounts"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "borsh",
  "bs58",
@@ -2911,13 +2911,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2-const-stable",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phoenix-rise-api"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2943,7 +2943,7 @@ dependencies = [
  "solana-compute-budget-interface",
  "solana-instruction",
  "solana-keypair",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-rpc-client-api",
  "solana-signature",
@@ -2962,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-cli"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -2977,7 +2977,7 @@ dependencies = [
  "solana-instruction",
  "solana-keypair",
  "solana-message",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-rpc-client-api",
  "solana-signature",
@@ -2990,7 +2990,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-core"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "borsh",
@@ -3006,7 +3006,7 @@ dependencies = [
  "serde_json",
  "solana-compute-budget-interface",
  "solana-instruction",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-rpc-client-api",
  "solana-transaction",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-events"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "borsh",
  "five8",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-ix"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -3043,13 +3043,13 @@ dependencies = [
  "sha2 0.10.9",
  "sha2-const-stable",
  "solana-instruction",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phoenix-rise-litesvm-test"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "borsh",
@@ -3063,7 +3063,7 @@ dependencies = [
  "solana-commitment-config",
  "solana-instruction",
  "solana-keypair",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-signature",
  "solana-signer",
@@ -3073,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-math"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -3085,13 +3085,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2-const-stable",
- "solana-pubkey 4.2.1",
+ "solana-pubkey 3.0.0",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phoenix-rise-types"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "phoenix-rise-math",
@@ -4914,6 +4914,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8909d399deb0851aa524420beeb5646b115fd253ef446e35fe4504c904da3941"
 dependencies = [
+ "rand 0.8.8",
  "solana-address 1.1.0",
 ]
 
@@ -4923,7 +4924,6 @@ version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ab5a422939ca3b81180f79c87f43600728e4c5513d6034902675f96df25d033"
 dependencies = [
- "rand 0.9.5",
  "solana-address 2.6.1",
 ]
 
