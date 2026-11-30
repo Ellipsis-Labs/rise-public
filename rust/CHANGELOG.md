@@ -3,6 +3,30 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.11.0 - 2026-11-30
+
+Source Phoenix commit: `1d2843be9ac9c4a057f881869630cfd10f4eda1c`
+
+### Summary
+
+- Rust `0.11.0` is a single shared release across `accounts`, `math`, and the workspace crates. The `solana-pubkey` entries in the lockfile moved from 4.2.1 to 3.0.0.
+- `math`: initial margin for resting limit orders now reserves only the larger of the bid-side and ask-side adverse-fill losses. Before, it added both. A trader with orders on both sides therefore needs less initial margin. In the example test, 11,000 is required where the old sum would have required 16,000.
+- `accounts`: `TraderHeader` no longer has the `withdraw_queue_node` field. Its 4 bytes are now part of the reserved padding, which grows from 4 to 8 bytes. The struct size and the other fields' offsets are unchanged.
+- `accounts`: the docs for `WithdrawTransitionReason::InvalidTraderState` now say the reason applies when the trader account was closed while the request was queued. The discriminant (`7`) is unchanged.
+
+### Breaking Changes
+
+- `accounts`: `TraderHeader::withdraw_queue_node()` and the public `withdraw_queue_node` field are removed. The `withdraw_queue_node: Option<u32>` field on the owned `Trader` is removed too. Code that reads either of these will not compile.
+- `accounts`: the serialized `TraderHeader` no longer includes a `withdraw_queue_node` entry (25 fields instead of 26). Consumers that deserialize the serde/JSON output and expect that key must stop requiring it.
+- `math`: `initial_margin_for_asset` now returns lower values when a trader has both bid and ask limit orders resting. Code that compares results against hardcoded or cached margin figures, or against margin computed by an older release, may see different results.
+
+### Consumer Notes
+
+- Remove any use of `withdraw_queue_node` from `TraderHeader` and `Trader`. The diff gives no replacement accessor.
+- Do not rely on `TraderHeader`'s padding bytes holding any particular value. The 8-byte `_padding0` now covers the space that used to hold the queue node.
+- The lockfile now resolves `solana-pubkey` 3.0.0 where it used to resolve 4.2.1. Check that your own `solana-pubkey` version still lines up with the Rise crates.
+- Bump every Rise crate to `0.11.0` together. They share one version.
+
 ## v0.10.3 - 2026-11-30
 
 Source Phoenix commit: `b8f0a5c04cb6900070ba72e2c762dcdc54cc55d6`
