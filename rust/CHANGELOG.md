@@ -3,6 +3,28 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.12.0 - 2026-11-30
+
+Source Phoenix commit: `8c1f1c68980a84bff265414aaebf841ed0ba3b82`
+
+### Summary
+
+- `api`: Added display-name-based WebSocket subscriptions, `PhoenixWSClient::subscribe_to_market_by_display_name` and `subscribe_to_market_stats_v2_by_display_name`. Each resolves a display name against exchange market snapshots to the canonical market symbol before subscribing. Matching is case-insensitive and ignores surrounding whitespace.
+- `api`: Added the `PhoenixWsError::InvalidMarketDisplayName` variant. It is returned when a display name matches no market or more than one market.
+- `events`: Added `MarketEvent::MarketInitialized`, `MarketEventType::MarketInitialized` and `MarketInitializedEvent`. The event carries the spot, book and perp price stale thresholds (in slots) and the funding start interval timestamp (unix seconds). It is Borsh-tagged `77`.
+- `events`: Deprecated `MarketEvent::MarketAdded` and `MarketAddedEvent` in favor of `MarketInitialized`.
+- `workspace`: All Rise crates are bumped to `0.12.0`. Lockfile updates move `form_urlencoded` to 1.2.3 and `url` to 2.5.9.
+
+### Breaking Changes
+
+- Adding `PhoenixWsError::InvalidMarketDisplayName`, `MarketEvent::MarketInitialized` and `MarketEventType::MarketInitialized` can break downstream code. Exhaustive `match` expressions on these enums will stop compiling unless the enums are `#[non_exhaustive]`, which the diff does not show.
+
+### Consumer Notes
+
+- Indexers should handle `MarketEvent::MarketInitialized`. The diff's doc comment says it is emitted in place of `MarketAdded` when a market is added, so code that only watches `MarketAdded` may miss new markets.
+- Using `MarketAdded` or `MarketAddedEvent` now produces deprecation warnings. Moving to `MarketInitialized` clears them.
+- The display-name subscription helpers take a `&[ExchangeMarketSnapshot]` slice and resolve the name once, at call time. A later rename of a market's display name does not change an existing subscription.
+
 ## v0.11.0 - 2026-11-30
 
 Source Phoenix commit: `1d2843be9ac9c4a057f881869630cfd10f4eda1c`
