@@ -3,6 +3,25 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.8.4 - 2026-11-30
+
+Source Phoenix commit: `33293120bd9f37cd98b02887d6b4b7e70f8f8e6e`
+
+### Summary
+
+- Patch release `0.8.4` of `@ellipsis-labs/rise`, up from `0.8.3`.
+- The package README now has a "Dependency audit exception" section. It says the `audit` script temporarily ignores advisory `GHSA-fc5q-39xc-vjpf` for `picomatch`, which comes in through development tooling (`tsdown`, Vitest, TypeScript ESLint and Madge). It also says no patched release was available when checked.
+- The package's own `audit` script now runs `bun audit --ignore GHSA-fc5q-39xc-vjpf`. This affects contributors running the script, not the published runtime API.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- No public exports, types, HTTP clients, WebSocket adapters or runtime and bundling behavior changed, so upgrading from `0.8.3` needs no code changes.
+- The ignored advisory concerns development-only tooling. The README says the exception does not patch the dependency and recommends avoiding untrusted glob patterns in those tools.
+
 ## v0.8.3 - 2026-11-17
 
 Source Phoenix commit: `c92b01dc57e2cf4f9cdc914a3fd49cf8dd84ac45`
