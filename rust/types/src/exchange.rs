@@ -255,6 +255,84 @@ pub struct CollateralAssetMetadata {
     pub decimals: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot: Option<SpotAssetConfig>,
+    #[serde(
+        default,
+        deserialize_with = "collateral_presentation",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub metadata: Option<CollateralAssetPublicMetadata>,
+}
+
+/// Optional presentation. Financial identity always comes from the registry
+/// row.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CollateralAssetPublicMetadata {
+    #[serde(
+        default,
+        deserialize_with = "presentation_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_symbol: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "presentation_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub logo_uri: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "presentation_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_color: Option<String>,
+}
+
+fn presentation_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(str::to_owned))
+}
+
+fn collateral_presentation<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CollateralAssetPublicMetadata>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Ok(mut metadata) = serde_json::from_value::<CollateralAssetPublicMetadata>(value) else {
+        return Ok(None);
+    };
+    metadata.display_symbol = metadata.display_symbol.filter(|value| {
+        !value.is_empty()
+            && value.trim() == value
+            && value.chars().count() <= 32
+            && !value
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '<' | '>'))
+    });
+    metadata.display_color = metadata.display_color.filter(|value| {
+        value.len() == 7
+            && value.starts_with('#')
+            && value[1..].bytes().all(|ch| ch.is_ascii_hexdigit())
+    });
+    metadata.logo_uri = metadata.logo_uri.filter(|value| {
+        value.len() <= 2048
+            && !value
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+            && url::Url::parse(value).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.port().is_none()
+                    && matches!(
+                        url.host_str(),
+                        Some("phoenixcdn.trade" | "beta.phoenixcdn.trade")
+                    )
+            })
+    });
+    Ok(Some(metadata))
 }
 
 impl CollateralAssetMetadata {
@@ -605,5 +683,24 @@ mod tests {
             assert_eq!(view.get_market(symbol).unwrap().symbol, "kBONK");
         }
         assert!(view.get_market("BTC").is_none());
+    }
+    #[test]
+    fn damaged_presentation_does_not_discard_financial_identity_or_valid_fields() {
+        let row: CollateralAssetMetadata = serde_json::from_value(serde_json::json!({
+            "assetIndex": 4294869091i64, "symbol": "wHYPE", "decimals": 9,
+            "metadata": { "displaySymbol": "HYPE", "logoUri": 12, "displayColor": "#50D2C1", "future": true }
+        })).unwrap();
+        assert_eq!(row.symbol, "wHYPE");
+        assert_eq!(row.decimals, 9);
+        let metadata = row.metadata.unwrap();
+        assert_eq!(metadata.display_symbol.as_deref(), Some("HYPE"));
+        assert_eq!(metadata.display_color.as_deref(), Some("#50D2C1"));
+        assert!(metadata.logo_uri.is_none());
+        for presentation in [serde_json::json!(false), serde_json::Value::Null] {
+            let row: CollateralAssetMetadata = serde_json::from_value(serde_json::json!({
+                "assetIndex": 4294869091i64, "symbol": "wHYPE", "decimals": 9, "metadata": presentation
+            })).unwrap();
+            assert!(row.metadata.is_none());
+        }
     }
 }

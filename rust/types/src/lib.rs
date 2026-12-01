@@ -74,10 +74,11 @@ pub mod prelude {
     };
     pub use super::core::{Decimal, PaginatedResponse, Price, Side};
     pub use super::exchange::{
-        AssetClass, AuthoritySetView, CollateralAssetMetadata, CollateralAssetsResponse,
-        EarningsDate, EarningsTime, ExchangeKeysView, ExchangeLeverageTier, ExchangeMarketConfig,
-        ExchangeResponse, ExchangeRiskFactors, ExchangeStatusView, ExchangeView, MarketCalendar,
-        MarketPublicMetadata, MarketStatsSnapshot, SpotAssetConfig, SpotOraclePriceView,
+        AssetClass, AuthoritySetView, CollateralAssetMetadata, CollateralAssetPublicMetadata,
+        CollateralAssetsResponse, EarningsDate, EarningsTime, ExchangeKeysView,
+        ExchangeLeverageTier, ExchangeMarketConfig, ExchangeResponse, ExchangeRiskFactors,
+        ExchangeStatusView, ExchangeView, MarketCalendar, MarketPublicMetadata,
+        MarketStatsSnapshot, SpotAssetConfig, SpotOraclePriceView,
     };
     pub use super::exchange_ws::{
         AuthoritySet, CommodityMarketState, ExchangeDeltaMessage, ExchangeDeltaOp,

@@ -819,6 +819,7 @@ pub(super) mod tests {
                 }),
             }],
             spot_collaterals: vec![CollateralAssetMetadata {
+                metadata: None,
                 asset_index: 0xffff0000,
                 symbol: "SOL".to_string(),
                 decimals: 9,
