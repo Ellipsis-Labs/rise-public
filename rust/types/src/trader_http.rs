@@ -519,6 +519,8 @@ pub struct FundingHistoryEvent {
     pub timestamp: chrono::DateTime<chrono::Utc>,
     /// Market symbol (e.g., "SOL").
     pub symbol: String,
+    /// Subaccount that held the position and received or paid the funding.
+    pub subaccount_index: u8,
     /// Funding payment amount in USDC (negative = paid, positive = received).
     pub funding_payment: String,
     /// Funding rate percentage at the time of payment.
@@ -538,6 +540,7 @@ mod tests {
         let raw = r#"{
             "timestamp":"2026-02-11T16:00:00Z",
             "symbol":"SOL",
+            "subaccountIndex":1,
             "fundingPayment":"-0.123",
             "fundingRatePercentage":"0.001",
             "positionSize":"10",
@@ -554,6 +557,7 @@ mod tests {
         let raw = r#"{
             "timestamp":1770825600,
             "symbol":"SOL",
+            "subaccountIndex":1,
             "fundingPayment":"-0.123",
             "fundingRatePercentage":"0.001",
             "positionSize":"10",

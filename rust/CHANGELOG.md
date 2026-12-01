@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.13.0 - 2026-12-01
+
+Source Phoenix commit: `3a13a7e663508a7086aab0f03414335dc5026a60`
+
+### Summary
+
+- Rust crates are released together as `0.13.0` (`sdk`, `accounts`, `api`, `core`, `events`, `ix`, `math`, `types`, `cli`, `litesvm-test`).
+- `types`: `FundingHistoryEvent` has a new required `subaccount_index: u8` field (wire name `subaccountIndex`). It identifies the subaccount that held the position and received or paid the funding.
+- Dependency updates: `api` now depends on `ed25519-dalek` 3.0 (previously 2.x). Solana crates now resolve `solana-pubkey` 4.2.1 (previously 3.0.0).
+- The workspace `deny.toml` has a new advisory ignore and a new ban on `curve25519-dalek` 5.0.x. This is internal supply-chain policy and has no effect on consumers.
+
+### Breaking Changes
+
+- `types`: `FundingHistoryEvent` gains a required `subaccount_index: u8` field. Code that builds the struct literally must set it. Deserialization of payloads without `subaccountIndex` will fail.
+- `api`: the `ed25519-dalek` dependency moves from 2.x to 3.0. If you pass `ed25519-dalek` types across the `api` boundary, or pin a different version in your own crate, align it with 3.0 to avoid duplicate-type mismatches.
+- `solana-pubkey` is bumped from 3.0.0 to 4.2.1 across the crates. `Pubkey` types in public signatures now come from 4.x, so downstream crates on `solana-pubkey` 3.x must upgrade to interoperate.
+
+### Consumer Notes
+
+- Read `subaccount_index` on `FundingHistoryEvent` to attribute funding payments to the right subaccount. Use `..` patterns when destructuring the struct.
+- Bump every `phoenix-rise-*` dependency to `0.13.0` together, since they share one version.
+- Run `cargo update` and check `cargo tree -d` for duplicate `solana-pubkey`, `ed25519-dalek` or `curve25519-dalek` versions after upgrading. Solana crates still pull `curve25519-dalek` 4.x, while `ed25519-dalek` 3.0 pulls 5.1.0, so both appear in the tree.
+
 ## v0.12.0 - 2026-11-30
 
 Source Phoenix commit: `8c1f1c68980a84bff265414aaebf841ed0ba3b82`
