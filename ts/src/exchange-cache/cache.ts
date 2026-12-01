@@ -1,4 +1,6 @@
+import type { SpotOraclePrice } from "@/api/collateral/types";
 import type { ExchangeSnapshotView } from "@/api/exchange/types";
+import type { SpotCollateralStatsUpdate } from "@/ws/adapters/spot-collateral-stats/wire";
 import type {
   ExchangeCacheEvent,
   ExchangeCacheHealth,
@@ -66,7 +68,27 @@ class PhoenixExchangeCacheImpl implements PhoenixExchangeCache {
   }
 
   spotCollaterals() {
-    return this.cacheStore.spotCollaterals();
+    return this.cacheStore.spotCollaterals?.() ?? [];
+  }
+
+  spotCollateralByAssetIndex(assetIndex: number) {
+    return this.cacheStore.spotCollateralByAssetIndex?.(assetIndex);
+  }
+
+  spotOraclePrice(assetIndex: number) {
+    return this.cacheStore.spotOraclePrice?.(assetIndex);
+  }
+
+  spotOraclePrices() {
+    return this.cacheStore.spotOraclePrices?.() ?? {};
+  }
+
+  applySpotOraclePrices(updates: Readonly<Record<number, SpotOraclePrice>>) {
+    this.cacheStore.applySpotOraclePrices?.(updates);
+  }
+
+  applySpotCollateralStats(update: SpotCollateralStatsUpdate) {
+    this.cacheStore.applySpotCollateralStats?.(update);
   }
 
   market(symbol: string) {

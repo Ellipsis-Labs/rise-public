@@ -10,6 +10,10 @@ export interface SpotOraclePrice {
   ticks: bigint;
   tickSize: bigint;
   baseLotDecimals: number;
+  lastUpdateSlot?: bigint;
+  lastUpdateTimestamp?: bigint;
+  staleThresholdSlots?: bigint;
+  hardStaleMultiplier?: number;
 }
 
 export interface SpotAssetConfig {
@@ -17,6 +21,7 @@ export interface SpotAssetConfig {
   mint?: string | null;
   isActive: boolean;
   perpAssetIndex?: number | null;
+  perpMarketSymbol?: string | null;
   maxPerTraderBalance: bigint;
   maxGlobalBalance: bigint;
   currGlobalBalance: bigint;
@@ -45,6 +50,7 @@ export interface CollateralAssetMetadata {
 }
 
 export interface CollateralAssetsResponse {
+  slot?: bigint;
   assets: CollateralAssetMetadata[];
 }
 
@@ -52,12 +58,17 @@ export const SpotOraclePriceSchema: z.ZodType<SpotOraclePrice> = z.object({
   ticks: numericBigint("ticks"),
   tickSize: numericBigint("tickSize"),
   baseLotDecimals: z.number().int(),
+  lastUpdateSlot: numericBigint("lastUpdateSlot").optional(),
+  lastUpdateTimestamp: numericBigint("lastUpdateTimestamp").optional(),
+  staleThresholdSlots: numericBigint("staleThresholdSlots").optional(),
+  hardStaleMultiplier: z.number().int().nonnegative().optional(),
 });
 
 export const SpotAssetConfigSchema: z.ZodType<SpotAssetConfig> = z.object({
   mint: z.string().nullable().optional(),
   isActive: z.boolean(),
   perpAssetIndex: z.number().int().nonnegative().nullable().optional(),
+  perpMarketSymbol: z.string().nullable().optional(),
   maxPerTraderBalance: numericBigint("maxPerTraderBalance"),
   maxGlobalBalance: numericBigint("maxGlobalBalance"),
   currGlobalBalance: numericBigint("currGlobalBalance"),
@@ -120,7 +131,10 @@ export const CollateralAssetMetadataSchema: z.ZodType<CollateralAssetMetadata> =
   });
 
 export const CollateralAssetsResponseSchema: z.ZodType<CollateralAssetsResponse> =
-  z.object({ assets: z.array(CollateralAssetMetadataSchema) });
+  z.object({
+    slot: numericBigint("slot").optional(),
+    assets: z.array(CollateralAssetMetadataSchema),
+  });
 
 // Native-unit quantities are i64 on the wire; JSON parsing rounds anything
 // past 2^53 - 1, so reject those instead of returning a wrong value.
@@ -145,6 +159,8 @@ export interface CollateralAssetTotals {
   decimals: number;
   deposited: CollateralFlowTotal;
   withdrawn: CollateralFlowTotal;
+  /** Number of events for this asset without an event-time price. */
+  unpricedEvents?: number;
 }
 
 /**
@@ -173,6 +189,7 @@ export const CollateralAssetTotalsSchema: z.ZodType<CollateralAssetTotals> =
     decimals: z.number().int().nonnegative(),
     deposited: CollateralFlowTotalSchema,
     withdrawn: CollateralFlowTotalSchema,
+    unpricedEvents: z.number().int().nonnegative().optional(),
   });
 
 export const CollateralTotalsResponseSchema: z.ZodType<CollateralTotalsResponse> =

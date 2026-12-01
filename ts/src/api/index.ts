@@ -7,6 +7,7 @@ export * from "./markets";
 export * from "./notifications";
 export * from "./orders";
 export * from "./orderbook";
+export * from "./positions";
 export * from "./splines";
 export * from "./traders";
 export * from "./trades";

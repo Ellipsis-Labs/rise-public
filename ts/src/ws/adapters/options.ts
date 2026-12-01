@@ -11,6 +11,7 @@ import type { MarketStatsAdapterOptions } from "./market-stats/adapter";
 import type { MarketStatsV2AdapterOptions } from "./market-stats-v2/adapter";
 import type { NotificationsAdapterOptions } from "./notifications/adapter";
 import type { OrderbookAdapterOptions } from "./orderbook/adapter";
+import type { SpotCollateralStatsAdapterOptions } from "./spot-collateral-stats/adapter";
 import type { TraderStateAdapterOptions } from "./trader-state/adapter";
 
 export interface PublicAdapterOptions {
@@ -28,5 +29,6 @@ export interface PublicAdapterOptions {
   notifications?: NotificationsAdapterOptions;
   orderbook?: L2BookAdapterOptions;
   orderbookSnapshot?: OrderbookAdapterOptions;
+  spotCollateralStats?: SpotCollateralStatsAdapterOptions;
   traderState?: TraderStateAdapterOptions;
 }

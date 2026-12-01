@@ -1,0 +1,43 @@
+{
+  "data": [
+    {
+      "slot": 312500000,
+      "slotIndex": 12,
+      "eventIndex": 4,
+      "timestamp": "2026-11-28T10:00:00Z",
+      "instructionType": "PlaceLimitOrder",
+      "action": "open",
+      "tradeType": "limit",
+      "liquidity": "maker",
+      "tpsl": null,
+      "size": "10",
+      "price": "140.25",
+      "value": "1402.5",
+      "realizedPnl": "0",
+      "fees": "-0.05",
+      "sizeAfter": "10",
+      "funding": "-0.25"
+    },
+    {
+      "slot": 312540000,
+      "slotIndex": 3,
+      "eventIndex": 1,
+      "timestamp": "2026-11-28T14:30:00Z",
+      "instructionType": "PlaceMarketOrder",
+      "action": "flip",
+      "tradeType": "auction",
+      "liquidity": "taker",
+      "tpsl": "trailingStop",
+      "size": "10",
+      "price": "141.5",
+      "value": "1415",
+      "realizedPnl": "12.5",
+      "fees": "0.8",
+      "sizeAfter": "0",
+      "funding": "0",
+      "orderId": "1234"
+    }
+  ],
+  "nextCursor": "312540000-3-1",
+  "hasMore": true
+}

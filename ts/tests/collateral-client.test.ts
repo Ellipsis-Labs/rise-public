@@ -115,6 +115,7 @@ describe("V1CollateralClient.getUserCollateralTotals", () => {
           decimals: 9,
           deposited: { amount: 2_000_000_000, value: 100 },
           withdrawn: { amount: 1_100_000_000, value: 64 },
+          unpricedEvents: 1,
         },
         {
           assetIndex: 4_294_967_295,
@@ -122,6 +123,7 @@ describe("V1CollateralClient.getUserCollateralTotals", () => {
           decimals: 6,
           deposited: { amount: 1_000_000, value: 1 },
           withdrawn: { amount: 0, value: 0 },
+          unpricedEvents: 0,
         },
       ],
     };

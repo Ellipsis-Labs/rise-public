@@ -1,8 +1,10 @@
 import { createPhoenixPdaClient } from "@/pdaClient";
+import type { SpotOraclePrice } from "@/api/collateral/types";
 import type {
   ExchangeMarketSnapshot,
   ExchangeSnapshotView,
 } from "@/api/exchange/types";
+import type { SpotCollateralStatsUpdate } from "@/ws/adapters/spot-collateral-stats/wire";
 import { debugRise, summarizeDebugError } from "@/internal/_debug";
 import { createPhoenixExchangeCacheStore } from "./store";
 import { createApiSource } from "./_metadataApiSource";
@@ -96,6 +98,32 @@ class PhoenixExchangeMetadataImpl implements PhoenixExchangeMetadata {
 
   spotCollaterals() {
     return this.snapshot().spotCollaterals ?? [];
+  }
+
+  spotCollateralByAssetIndex(assetIndex: number) {
+    this.ensureStarted();
+    this.rpcSource.maybeScheduleTtlRefresh();
+    return this.cacheStore.spotCollateralByAssetIndex?.(assetIndex);
+  }
+
+  spotOraclePrice(assetIndex: number) {
+    this.ensureStarted();
+    this.rpcSource.maybeScheduleTtlRefresh();
+    return this.cacheStore.spotOraclePrice?.(assetIndex);
+  }
+
+  spotOraclePrices() {
+    this.ensureStarted();
+    this.rpcSource.maybeScheduleTtlRefresh();
+    return this.cacheStore.spotOraclePrices?.() ?? {};
+  }
+
+  applySpotOraclePrices(updates: Readonly<Record<number, SpotOraclePrice>>) {
+    this.cacheStore.applySpotOraclePrices?.(updates);
+  }
+
+  applySpotCollateralStats(update: SpotCollateralStatsUpdate) {
+    this.cacheStore.applySpotCollateralStats?.(update);
   }
 
   market(symbol: string): ExchangeMarketSnapshot | undefined {

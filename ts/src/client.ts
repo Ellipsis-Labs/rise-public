@@ -22,6 +22,7 @@ import { V1MarketsClient } from "./api/markets/client";
 import { V1NotificationsClient } from "./api/notifications/client";
 import { V1OrderbookClient } from "./api/orderbook/client";
 import { V1OrdersClient } from "./api/orders/client";
+import { V1PositionsClient } from "./api/positions/client";
 import { V1TradersClient } from "./api/traders/client";
 import { V1TradesClient } from "./api/trades/client";
 import { RiseAuthRuntime } from "./auth/runtime";
@@ -197,6 +198,7 @@ export class PhoenixHttpClient implements HttpTransport {
   private readonly notificationsClient: V1NotificationsClient;
   private readonly orderbookClient: V1OrderbookClient;
   private readonly ordersClient: V1OrdersClient;
+  private readonly positionsClient: V1PositionsClient;
   private readonly tradersClient: V1TradersClient;
   private readonly tradesClient: V1TradesClient;
 
@@ -230,6 +232,7 @@ export class PhoenixHttpClient implements HttpTransport {
     this.marketsClient = new V1MarketsClient(this);
     this.notificationsClient = new V1NotificationsClient(this);
     this.orderbookClient = new V1OrderbookClient(this);
+    this.positionsClient = new V1PositionsClient(this);
     const flightConfig = config.flight;
     this.ordersClient = new V1OrdersClient(
       this,
@@ -545,6 +548,10 @@ export class PhoenixHttpClient implements HttpTransport {
 
   orders(): V1OrdersClient {
     return this.ordersClient;
+  }
+
+  positions(): V1PositionsClient {
+    return this.positionsClient;
   }
 
   traders(): V1TradersClient {

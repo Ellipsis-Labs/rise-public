@@ -1,0 +1,27 @@
+{
+  "positionId": "3-312500000-12-4",
+  "resolution": "1h",
+  "points": [
+    {
+      "timestamp": "2026-11-28T10:00:00Z",
+      "size": "10",
+      "avgEntryPrice": "140.25",
+      "markPrice": "140.3",
+      "unrealizedPnl": "0.5",
+      "liquidationPrice": "95.4",
+      "takeProfitPrice": "141.5",
+      "stopLossPrice": null
+    },
+    {
+      "timestamp": "2026-11-28T11:00:00Z",
+      "size": "10",
+      "avgEntryPrice": "140.25",
+      "markPrice": null,
+      "unrealizedPnl": null,
+      "liquidationPrice": null,
+      "takeProfitPrice": "141.5",
+      "stopLossPrice": "130",
+      "fundingRate": "0.0001"
+    }
+  ]
+}

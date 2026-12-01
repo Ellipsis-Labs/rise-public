@@ -9,13 +9,17 @@ import type {
   ExchangeWsMarkPriceParameters,
   MarketPublicMetadata,
 } from "@/api/exchange/types";
-import type { CollateralAssetMetadata } from "@/api/collateral/types";
+import type {
+  CollateralAssetMetadata,
+  SpotOraclePrice,
+} from "@/api/collateral/types";
 import type {
   ExchangeDeltaMsg,
   ExchangeMarketParameterUpdate,
   ExchangeMsg,
   ExchangeSnapshotMsg,
 } from "@/ws/adapters/exchange";
+import type { SpotCollateralStatsUpdate } from "@/ws/adapters/spot-collateral-stats/wire";
 import { riskFactorPercentToBps } from "@/units";
 import type {
   ExchangeCacheEvent,
@@ -51,6 +55,10 @@ type IndexedSnapshot = {
   gatedMarketSymbols: readonly string[];
   closedMarketSymbols: readonly string[];
   marketStatusBySymbol: Readonly<Record<string, ExchangeMarketStatusSummary>>;
+  spotCollateralsByAssetIndex: Readonly<
+    Record<number, CollateralAssetMetadata>
+  >;
+  spotOraclePricesByAssetIndex: Readonly<Record<number, SpotOraclePrice>>;
 };
 
 const EMPTY_MARKETS_BY_SYMBOL: Readonly<
@@ -74,6 +82,12 @@ const EMPTY_MARKET_METADATA_BY_PUBKEY: Readonly<
 const EMPTY_MARKET_SYMBOLS: readonly string[] = [];
 const EMPTY_MARKET_STATUS_BY_SYMBOL: Readonly<
   Record<string, ExchangeMarketStatusSummary>
+> = {};
+const EMPTY_SPOT_COLLATERALS_BY_ASSET_INDEX: Readonly<
+  Record<number, CollateralAssetMetadata>
+> = {};
+const EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX: Readonly<
+  Record<number, SpotOraclePrice>
 > = {};
 const EMPTY_RECENT_CHANGES: readonly ExchangeRelevantChange[] = [];
 const EMPTY_LATEST_CHANGE_BY_SYMBOL: Readonly<
@@ -275,6 +289,36 @@ const sameMarketPublicMetadata = (
   );
 };
 
+const sameSpotOraclePrice = (
+  left: SpotOraclePrice | null | undefined,
+  right: SpotOraclePrice | null | undefined
+): boolean =>
+  left != null &&
+  right != null &&
+  left.ticks === right.ticks &&
+  left.tickSize === right.tickSize &&
+  left.baseLotDecimals === right.baseLotDecimals &&
+  (left.lastUpdateSlot ?? undefined) === (right.lastUpdateSlot ?? undefined) &&
+  (left.lastUpdateTimestamp ?? undefined) ===
+    (right.lastUpdateTimestamp ?? undefined) &&
+  (left.staleThresholdSlots ?? undefined) ===
+    (right.staleThresholdSlots ?? undefined) &&
+  (left.hardStaleMultiplier ?? undefined) ===
+    (right.hardStaleMultiplier ?? undefined);
+
+const isOlderSpotOraclePrice = (
+  current: SpotOraclePrice | null | undefined,
+  incoming: SpotOraclePrice
+): boolean => {
+  if (current?.lastUpdateSlot === undefined) {
+    return false;
+  }
+  if (incoming.lastUpdateSlot === undefined) {
+    return true;
+  }
+  return incoming.lastUpdateSlot < current.lastUpdateSlot;
+};
+
 const buildIndexedSnapshot = (
   snapshot: ExchangeSnapshotView,
   previous?: IndexedSnapshot | null
@@ -288,6 +332,14 @@ const buildIndexedSnapshot = (
       sameMarketPublicMetadata(market.metadata, previousMetadata)
     ) {
       market.metadata = previousMetadata;
+    }
+  }
+  for (const asset of normalized.spotCollaterals ?? []) {
+    const prevPrice = previous?.spotOraclePricesByAssetIndex[asset.assetIndex];
+    if (!prevPrice || !asset.spot) continue;
+    const incomingPrice = asset.spot.oraclePrice;
+    if (!incomingPrice || isOlderSpotOraclePrice(prevPrice, incomingPrice)) {
+      asset.spot.oraclePrice = { ...prevPrice };
     }
   }
   const frozen = deepFreeze(normalized);
@@ -326,6 +378,24 @@ const buildIndexedSnapshot = (
     }
   }
 
+  const spotCollateralsByAssetIndex: Record<number, CollateralAssetMetadata> =
+    {};
+  const spotOraclePricesByAssetIndex: Record<number, SpotOraclePrice> = {};
+  for (const asset of frozen.spotCollaterals ?? []) {
+    spotCollateralsByAssetIndex[asset.assetIndex] = asset;
+    const price = asset.spot?.oraclePrice;
+    if (price) {
+      const prevPrice =
+        previous?.spotOraclePricesByAssetIndex[asset.assetIndex];
+      spotOraclePricesByAssetIndex[asset.assetIndex] = sameSpotOraclePrice(
+        prevPrice,
+        price
+      )
+        ? prevPrice!
+        : price;
+    }
+  }
+
   return {
     snapshot: frozen,
     marketsBySymbol,
@@ -339,6 +409,8 @@ const buildIndexedSnapshot = (
     gatedMarketSymbols: sortSymbols(gatedSymbols),
     closedMarketSymbols: sortSymbols(closedSymbols),
     marketStatusBySymbol,
+    spotCollateralsByAssetIndex,
+    spotOraclePricesByAssetIndex,
   };
 };
 
@@ -417,6 +489,12 @@ const buildState = (
   closedMarketSymbols: indexed?.closedMarketSymbols ?? EMPTY_MARKET_SYMBOLS,
   marketStatusBySymbol:
     indexed?.marketStatusBySymbol ?? EMPTY_MARKET_STATUS_BY_SYMBOL,
+  spotCollateralsByAssetIndex:
+    indexed?.spotCollateralsByAssetIndex ??
+    EMPTY_SPOT_COLLATERALS_BY_ASSET_INDEX,
+  spotOraclePricesByAssetIndex:
+    indexed?.spotOraclePricesByAssetIndex ??
+    EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX,
   lastUpdatedMs: indexed ? Date.now() : current.lastUpdatedMs,
 });
 
@@ -453,6 +531,8 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
     gatedMarketSymbols: EMPTY_MARKET_SYMBOLS,
     closedMarketSymbols: EMPTY_MARKET_SYMBOLS,
     marketStatusBySymbol: EMPTY_MARKET_STATUS_BY_SYMBOL,
+    spotCollateralsByAssetIndex: EMPTY_SPOT_COLLATERALS_BY_ASSET_INDEX,
+    spotOraclePricesByAssetIndex: EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX,
     latestChange: null,
     recentChanges: EMPTY_RECENT_CHANGES,
     latestChangeBySymbol: EMPTY_LATEST_CHANGE_BY_SYMBOL,
@@ -478,6 +558,129 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
 
   spotCollaterals(): readonly CollateralAssetMetadata[] {
     return this.snapshot().spotCollaterals ?? [];
+  }
+
+  spotCollateralByAssetIndex(
+    assetIndex: number
+  ): CollateralAssetMetadata | undefined {
+    return this.store.getState().spotCollateralsByAssetIndex?.[assetIndex];
+  }
+
+  spotOraclePrice(assetIndex: number): SpotOraclePrice | undefined {
+    return this.store.getState().spotOraclePricesByAssetIndex?.[assetIndex];
+  }
+
+  spotOraclePrices(): Readonly<Record<number, SpotOraclePrice>> {
+    return (
+      this.store.getState().spotOraclePricesByAssetIndex ??
+      EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX
+    );
+  }
+
+  applySpotOraclePrices(
+    updates: Readonly<Record<number, SpotOraclePrice>>
+  ): void {
+    const entries = Object.entries(updates);
+    if (entries.length === 0) {
+      return;
+    }
+    this.store.setState((state) => {
+      const currentPrices =
+        state.spotOraclePricesByAssetIndex ??
+        EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX;
+      const currentAssets =
+        state.spotCollateralsByAssetIndex ??
+        EMPTY_SPOT_COLLATERALS_BY_ASSET_INDEX;
+      let pricesChanged = false;
+      let assetsChanged = false;
+      let nextPrices = currentPrices;
+      let nextAssets = currentAssets;
+
+      for (const [rawIndex, incoming] of entries) {
+        const assetIndex = Number(rawIndex);
+        if (!Number.isInteger(assetIndex)) continue;
+        const currentPrice = currentPrices[assetIndex];
+        if (
+          sameSpotOraclePrice(currentPrice, incoming) ||
+          isOlderSpotOraclePrice(currentPrice, incoming)
+        ) {
+          continue;
+        }
+        const frozenPrice = Object.freeze({ ...incoming });
+        if (!pricesChanged) {
+          nextPrices = { ...currentPrices };
+          pricesChanged = true;
+        }
+        (nextPrices as Record<number, SpotOraclePrice>)[assetIndex] =
+          frozenPrice;
+
+        const existingAsset = currentAssets[assetIndex];
+        if (existingAsset?.spot) {
+          if (!assetsChanged) {
+            nextAssets = { ...currentAssets };
+            assetsChanged = true;
+          }
+          (nextAssets as Record<number, CollateralAssetMetadata>)[assetIndex] =
+            Object.freeze({
+              ...existingAsset,
+              spot: Object.freeze({
+                ...existingAsset.spot,
+                oraclePrice: frozenPrice,
+              }),
+            });
+        }
+      }
+
+      if (!pricesChanged) {
+        return state;
+      }
+
+      let nextSnapshot = state.snapshot;
+      if (state.snapshot && assetsChanged && state.snapshot.spotCollaterals) {
+        const nextSpotCollaterals: CollateralAssetMetadata[] =
+          state.snapshot.spotCollaterals.map(
+            (asset) => nextAssets[asset.assetIndex] ?? asset
+          );
+        Object.freeze(nextSpotCollaterals);
+        nextSnapshot = Object.freeze({
+          ...state.snapshot,
+          spotCollaterals: nextSpotCollaterals,
+        });
+      }
+
+      if (this.indexed) {
+        this.indexed = {
+          ...this.indexed,
+          snapshot: nextSnapshot ?? this.indexed.snapshot,
+          spotOraclePricesByAssetIndex: nextPrices,
+          spotCollateralsByAssetIndex: assetsChanged
+            ? nextAssets
+            : this.indexed.spotCollateralsByAssetIndex,
+        };
+      }
+
+      return {
+        ...state,
+        snapshot: nextSnapshot,
+        spotOraclePricesByAssetIndex: nextPrices,
+        spotCollateralsByAssetIndex: assetsChanged ? nextAssets : currentAssets,
+        lastUpdatedMs: Date.now(),
+      };
+    });
+  }
+
+  applySpotCollateralStats(update: SpotCollateralStatsUpdate): void {
+    const prices: Record<number, SpotOraclePrice> = {};
+    let hasPrices = false;
+    for (const asset of update.assets) {
+      if (asset.oraclePrice != null) {
+        prices[asset.assetIndex] = asset.oraclePrice;
+        hasPrices = true;
+      }
+    }
+    if (hasPrices) {
+      this.applySpotOraclePrices(prices);
+    }
   }
 
   market(symbol: string): ExchangeMarketSnapshot | undefined {

@@ -13,6 +13,7 @@ import {
   createMarketStatsV2Plugin,
   createNotificationsPlugin,
   createOrderbookPlugin,
+  createSpotCollateralStatsPlugin,
   createSubscriptionStatusPlugin,
   createTraderStatePlugin,
 } from "../adapters";
@@ -72,6 +73,7 @@ export const createDefaultPlugins = (
   createMarkPricePlugin,
   createMarketStatsPlugin,
   createMarketStatsV2Plugin,
+  createSpotCollateralStatsPlugin,
   createNotificationsPlugin,
   createTraderStatePlugin,
   () => createSubscriptionStatusPlugin(options.onSubscriptionStatusFrame),

@@ -1,0 +1,67 @@
+{
+  "data": [
+    {
+      "eventId": "3-312500000-12-4-312500000-12-4",
+      "kind": "open",
+      "timestamp": "2026-11-28T10:00:00Z",
+      "slot": 312500000,
+      "instructionType": "PlaceLimitOrder",
+      "sizeBefore": "0",
+      "sizeAfter": "10",
+      "tradeSize": "10",
+      "price": "140.25",
+      "realizedPnl": "0",
+      "fundingPayment": "0",
+      "liquidated": false,
+      "tpsl": null
+    },
+    {
+      "eventId": "3-312500000-12-4-312520000-0-0",
+      "kind": "funding",
+      "timestamp": "2026-11-28T11:00:00Z",
+      "slot": 312520000,
+      "instructionType": "SettleFunding",
+      "sizeBefore": "10",
+      "sizeAfter": "10",
+      "tradeSize": "0",
+      "price": null,
+      "realizedPnl": "0",
+      "fundingPayment": "-0.25",
+      "liquidated": false,
+      "tpsl": null
+    },
+    {
+      "eventId": "3-312500000-12-4-312530000-5-0",
+      "kind": "split",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "slot": 312530000,
+      "instructionType": "SplitPosition",
+      "sizeBefore": "10",
+      "sizeAfter": "10",
+      "tradeSize": "0",
+      "price": null,
+      "realizedPnl": "0",
+      "fundingPayment": "0",
+      "liquidated": false,
+      "tpsl": null,
+      "splitInto": "3-312530000-5-0"
+    },
+    {
+      "eventId": "3-312500000-12-4-312540000-3-1",
+      "kind": "close",
+      "timestamp": "2026-11-28T14:30:00Z",
+      "slot": 312540000,
+      "instructionType": "PlaceMarketOrder",
+      "sizeBefore": "10",
+      "sizeAfter": "0",
+      "tradeSize": "10",
+      "price": "141.5",
+      "realizedPnl": "12.5",
+      "fundingPayment": "0",
+      "liquidated": false,
+      "tpsl": "takeProfit"
+    }
+  ],
+  "nextCursor": null,
+  "hasMore": false
+}
