@@ -3,6 +3,30 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.14.0 - 2026-12-01
+
+Source Phoenix commit: `11f361a52c2163e5e204ced682aefdadd97b3274`
+
+### Summary
+
+- Rise Rust crates are released together as 0.14.0 (`api`, `types`, `sdk`, `ix`, `math`, and the other components).
+- `types`: `CollateralAssetMetadata` has a new optional `metadata` field of the new type `CollateralAssetPublicMetadata`. The new type has optional `display_symbol`, `logo_uri` and `display_color`, serialized as camelCase. It is also exported from `prelude`.
+- `types`: the `metadata` field is skipped on serialization when it is `None`.
+
+### Breaking Changes
+
+- `CollateralAssetMetadata` gained a public field, `metadata`. Code that builds it with a struct literal must now set `metadata` (for example `metadata: None`). Code that destructures it without `..` must also be updated.
+
+### Consumer Notes
+
+- Deserialization of the `metadata` field is lenient. Presentation data that is malformed, or not an object, is dropped instead of making the whole collateral row fail to parse. The `symbol`, `decimals` and other financial fields are unaffected.
+- Individual fields are validated and set to `None` when invalid:
+  - `display_symbol` must be non-empty, untrimmed-free, at most 32 characters, and free of control characters, `<` and `>`.
+  - `display_color` must be `#RRGGBB`.
+  - `logo_uri` must be an `https` URL on `phoenixcdn.trade` or `beta.phoenixcdn.trade`, with no credentials or explicit port.
+- Check for `None` before using these fields. Unknown keys inside `metadata` are ignored.
+- The `types` crate's `serde` feature now also pulls in the `url` crate as a dependency.
+
 ## v0.13.0 - 2026-12-01
 
 Source Phoenix commit: `3a13a7e663508a7086aab0f03414335dc5026a60`

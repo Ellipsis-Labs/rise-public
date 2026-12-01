@@ -17,6 +17,7 @@ serde = [
   "dep:serde",
   "dep:serde_json",
   "dep:serde_with",
+  "dep:url",
   "phoenix-rise-math/serde",
 ]
 utoipa = ["serde", "dep:utoipa"]
@@ -27,6 +28,7 @@ phoenix-rise-math = { workspace = true }
 serde             = { workspace = true, optional = true }
 serde_json        = { workspace = true, optional = true }
 serde_with        = { workspace = true, optional = true }
+url               = { workspace = true, optional = true }
 utoipa            = { workspace = true, optional = true }
 
 [dev-dependencies]

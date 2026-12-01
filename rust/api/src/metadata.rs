@@ -500,6 +500,7 @@ mod tests {
         let mut metadata = PhoenixMetadata::new(exchange_view());
         let mut response = CollateralAssetsResponse {
             assets: vec![CollateralAssetMetadata {
+                metadata: None,
                 asset_index: 0xffff_0000,
                 symbol: "SOL".to_string(),
                 decimals: 9,
