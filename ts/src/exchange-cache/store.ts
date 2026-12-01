@@ -154,6 +154,7 @@ const cloneCollateralAsset = (
 ): CollateralAssetMetadata => ({
   ...asset,
   spot: asset.spot ? { ...asset.spot } : asset.spot,
+  metadata: asset.metadata ? { ...asset.metadata } : asset.metadata,
 });
 
 const sortMarkets = (markets: ExchangeMarketSnapshot[]): void => {

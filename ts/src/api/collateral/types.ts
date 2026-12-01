@@ -30,11 +30,18 @@ export interface SpotAssetConfig {
   oraclePrice?: SpotOraclePrice | null;
 }
 
+export interface CollateralAssetPublicMetadata {
+  displaySymbol?: string | null;
+  logoUri?: string | null;
+  displayColor?: string | null;
+}
+
 export interface CollateralAssetMetadata {
   assetIndex: number;
   symbol: string;
   decimals: number;
   spot?: SpotAssetConfig | null;
+  metadata?: CollateralAssetPublicMetadata | null;
 }
 
 export interface CollateralAssetsResponse {
@@ -62,12 +69,54 @@ export const SpotAssetConfigSchema: z.ZodType<SpotAssetConfig> = z.object({
   oraclePrice: SpotOraclePriceSchema.nullable().optional(),
 });
 
+export const CollateralDisplaySymbolSchema: z.ZodType<string> = z
+  .string()
+  .refine(
+    (value) =>
+      value === value.trim() &&
+      [...value].length > 0 &&
+      [...value].length <= 32 &&
+      !/[<>\p{Cc}]/u.test(value),
+    "Use up to 32 characters without HTML or control characters."
+  );
+
+export const CollateralLogoUriSchema: z.ZodType<string> = z
+  .url({ protocol: /^https$/ })
+  .max(2048)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        !/\s/u.test(value) &&
+        !url.username &&
+        !url.password &&
+        !url.port &&
+        ["phoenixcdn.trade", "beta.phoenixcdn.trade"].includes(url.hostname)
+      );
+    } catch {
+      return false;
+    }
+  }, "Use an HTTPS URL on the Phoenix CDN.");
+
+export const CollateralDisplayColorSchema: z.ZodType<string> = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, "Use a six-digit hex color, like #50D2C1.");
+
+/** Invalid presentation fields do not invalidate financial registry data. */
+export const CollateralAssetPublicMetadataSchema: z.ZodType<CollateralAssetPublicMetadata> =
+  z.object({
+    displaySymbol: CollateralDisplaySymbolSchema.nullish().catch(undefined),
+    logoUri: CollateralLogoUriSchema.nullish().catch(undefined),
+    displayColor: CollateralDisplayColorSchema.nullish().catch(undefined),
+  });
+
 export const CollateralAssetMetadataSchema: z.ZodType<CollateralAssetMetadata> =
   z.object({
     assetIndex: z.number().int().nonnegative(),
     symbol: z.string(),
     decimals: z.number().int().nonnegative(),
     spot: SpotAssetConfigSchema.nullable().optional(),
+    metadata: CollateralAssetPublicMetadataSchema.nullish().catch(undefined),
   });
 
 export const CollateralAssetsResponseSchema: z.ZodType<CollateralAssetsResponse> =

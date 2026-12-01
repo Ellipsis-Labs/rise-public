@@ -12,6 +12,7 @@ import {
   selectExchangeMarketMetadata,
   selectExchangeMarketStatus,
   selectPhoenixExchangeMarketMetadata,
+  type CollateralAssetPublicMetadata,
   type ExchangeCacheEvent,
   type ExchangeDeltaMsg,
   type ExchangeMsg,
@@ -239,7 +240,8 @@ const buildSnapshotMsg = (
 
 const buildSpotCollateralsDelta = (
   sequenceNumber: bigint,
-  currGlobalBalance: bigint
+  currGlobalBalance: bigint,
+  metadata?: CollateralAssetPublicMetadata | null
 ): ExchangeDeltaMsg => {
   const asset = buildSnapshot(1n, 0).spotCollaterals?.[0];
   if (asset?.spot === undefined) {
@@ -258,6 +260,7 @@ const buildSpotCollateralsDelta = (
         assets: [
           {
             ...asset,
+            metadata,
             spot: {
               ...asset.spot,
               currGlobalBalance,
@@ -891,31 +894,41 @@ describe("exchange cache", () => {
     });
   });
 
-  it("keeps the collateral registry live through exchange deltas", () => {
+  it("keeps collateral balances, presentation edits, and clears live through exchange deltas", () => {
     const store = createPhoenixExchangeCacheStore(buildSnapshot(1n, 0));
     const events: ExchangeCacheEvent[] = [];
-    store.onEvent((event) => {
-      events.push(event);
-    });
+    store.onEvent((event) => events.push(event));
     store.applySnapshotMessage(buildSnapshotMsg(10n, buildSnapshot(2n, 1)));
 
-    const parsed = ExchangeWireMsgSchema.parse(
-      buildSpotCollateralsDelta(11n, 750_000_000n)
-    );
-    if (parsed.messageType !== "delta") {
-      throw new Error("expected parsed collateral delta");
-    }
-    store.applyDelta(parsed);
-
+    store.applyDelta(buildSpotCollateralsDelta(11n, 750_000_000n));
     expect(store.spotCollaterals()[0]?.spot?.currGlobalBalance).toBe(
       750_000_000n
     );
     expect(store.snapshot().sequenceNumber).toBe(11n);
+
+    events.length = 0;
+    const metadata = { displaySymbol: "Native SOL", displayColor: "#9945FF" };
+    const parsed = ExchangeWireMsgSchema.parse(
+      buildSpotCollateralsDelta(12n, 750_000_000n, metadata)
+    );
+    if (parsed.messageType !== "delta")
+      throw new Error("expected collateral delta");
+    store.applyDelta(parsed);
+    expect(store.spotCollaterals()[0]?.metadata).toEqual(metadata);
+    expect(store.spotCollaterals()[0]?.symbol).toBe("SOL");
     expect(events).toContainEqual(
       expect.objectContaining({
         type: "exchangeUpdated",
         change: "spotCollaterals",
       })
+    );
+
+    store.applyDelta(buildSpotCollateralsDelta(13n, 750_000_000n, null));
+    expect(store.spotCollaterals()[0]?.metadata).toBeNull();
+    store.applyDelta(buildSpotCollateralsDelta(14n, 800_000_000n));
+    expect(store.spotCollaterals()[0]?.metadata).toBeUndefined();
+    expect(store.spotCollaterals()[0]?.spot?.currGlobalBalance).toBe(
+      800_000_000n
     );
   });
 
