@@ -1,4 +1,9 @@
 import {
+  fetchCollateralSwapPlan,
+  type CollateralSwapPlanRequest,
+  type CollateralSwapPlan,
+} from "./swapPlan";
+import {
   BuildSwapTransactionRequestSchema,
   BuildSwapTransactionResponseSchema,
   type BuildSwapTransactionRequest,
@@ -51,6 +56,12 @@ export class V1CollateralClient {
       BuildSwapTransactionResponseSchema,
       BuildSwapTransactionRequestSchema.parse(request)
     );
+  }
+
+  async buildValidatedSwapTransaction(
+    request: CollateralSwapPlanRequest
+  ): Promise<CollateralSwapPlan> {
+    return fetchCollateralSwapPlan(request, this.http);
   }
 
   async getAssets(): Promise<CollateralAssetsResponse> {

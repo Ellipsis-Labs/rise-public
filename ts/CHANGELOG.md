@@ -3,6 +3,30 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.11.1 - 2026-12-01
+
+Source Phoenix commit: `11f361a52c2163e5e204ced682aefdadd97b3274`
+
+### Summary
+
+- Adds `client.api.collateral().buildValidatedSwapTransaction(request)` (also exported as `fetchCollateralSwapPlan`). It requests an exact-input, sponsored cross-margin swap as a v0 transaction. It supports SOL, USDC (`"quote"`) and spot-mint (`{ spot: mint }`) assets, and returns a `CollateralSwapPlan`. Before returning, it checks the direction, input amount, minimum output, signer, trader, derived custody accounts and compiled transaction.
+- New `CollateralSwapPlanError` has a stable `reason` field. `isCollateralSwapPlanUnavailable(error)` identifies plans that are missing a sponsorship attestation. `minimumQuoteOutputAtoms` protects a required USDC output, such as repaying a quote balance.
+- Adds local swap-preview helpers in the margin module: `projectCollateralSwap`, `getSwapCollateral`, `isCollateralSwapAllowed`, `isMarginTransitionAllowed` and `QUOTE_COLLATERAL_ASSET_INDEX`. Projection credits the protected output subject to destination collateral caps. Eligibility applies the margin-state transition and remaining locked-reserve checks.
+- Collateral assets gain an optional `metadata` field (`displaySymbol`, `logoUri`, `displayColor`) with new schema exports. Invalid presentation fields are dropped individually and don't fail parsing of the asset registry. The exchange cache clones and updates this metadata through collateral deltas.
+
+### Breaking Changes
+
+- None identified in the synced diff. All additions are new exports or optional fields, and the existing `buildSwapTransaction` method is unchanged.
+
+### Consumer Notes
+
+- Sign `CollateralSwapPlan.transaction` bytes verbatim. Recompiling the transaction invalidates the sponsorship attestation.
+- The sponsored helper does not support beta swaps with `assetIn: "quote"`. Setting a beta `phoenixProgramAddress` does not enable that route.
+- Swap requests accept only `traderSubaccountIndex: 0` and `transactionVersion: 0`. Other values are rejected before any request is sent.
+- When previewing swaps that involve USDC, pass unsettled funding to `projectCollateralSwap` separately. Raw quote balances stay unsettled so margin isn't double-counted. A protected USDC output must fully clear any settled quote deficit. The local preview does not replace protocol checks at transaction time.
+- `computeRiskState` is now exported from `margin/compute`.
+- The package version is `0.11.1`.
+
 ## v0.11.0 - 2026-11-30
 
 Source Phoenix commit: `3a13a7e663508a7086aab0f03414335dc5026a60`

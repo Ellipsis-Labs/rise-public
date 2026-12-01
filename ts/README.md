@@ -75,6 +75,34 @@ subaccounts. WebSocket trader-state snapshots and deltas are unchanged.
 The unreleased duplicate `traderViews` field was removed; consume each
 `snapshot.subaccounts[i].margin` instead.
 
+### Validated collateral swaps
+
+`client.api.collateral().buildValidatedSwapTransaction(request)` builds an
+exact-input, sponsored cross-margin swap using a v0 transaction. Supply
+`assetIn` and `assetOut` as `"sol"`, `"quote"` (USDC), or `{ spot: mint }`, plus
+`amountAtoms`, `authority`, `traderAccount`, and the sponsor's `feePayer`.
+An optional `minimumQuoteOutputAtoms` protects a required USDC output, such as
+repaying a quote balance. `phoenixProgramAddress` selects a non-default program.
+The existing `buildSwapTransaction` method remains the raw API response surface.
+
+Beta swaps with `assetIn: "quote"` are not supported by the sponsored helper.
+Selecting a beta `phoenixProgramAddress` does not enable that route.
+
+The validated method checks the direction, input, minimum output, signer,
+trader, derived custody accounts, and compiled transaction before returning a
+`CollateralSwapPlan`. Sign its `transaction` bytes verbatim to preserve the
+sponsorship attestation. Missing attestations are identified by
+`isCollateralSwapPlanUnavailable(error)`.
+
+For previews, `projectCollateralSwap` debits bigint input atoms and credits the
+protected output subject to destination collateral caps. A protected USDC output
+must fully clear any settled quote deficit. Pass unsettled funding separately
+when projecting swaps involving USDC; the raw quote balance stays unsettled
+so margin calculations do not count funding twice. Calculate margin before and
+after the projection, then use `isCollateralSwapAllowed` with the account's
+locked deposit to apply margin-state and remaining-reserve checks. This local
+preview does not replace transaction-time protocol checks.
+
 ### WebSocket subscription failures
 
 Subscription replies are correlated by the echoed subscription, not global

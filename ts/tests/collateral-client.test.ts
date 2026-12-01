@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { V1CollateralClient } from "@/api/collateral";
-import { SpotAssetConfigSchema } from "@/api/collateral/types";
+import {
+  CollateralAssetsResponseSchema,
+  SpotAssetConfigSchema,
+} from "@/api/collateral/types";
 import type { HttpTransport, RequestOptions } from "@/http";
 import swapResponse from "./mocks/swap-transaction.json";
 
@@ -31,6 +34,55 @@ describe("spot collateral metadata", () => {
     minLiquidationSlippageBps: 0,
     maxLiquidationSize: "1",
   };
+
+  it("retains raw identity and valid presentation while isolating damaged optional fields", async () => {
+    const row = {
+      assetIndex: 4294869091,
+      symbol: "wHYPE",
+      decimals: 9,
+      spot: config,
+    };
+    const metadata = {
+      displaySymbol: "HYPE",
+      logoUri: "https://phoenixcdn.trade/logos/HYPE/logo.svg",
+      displayColor: "#50D2C1",
+    };
+    const client = new V1CollateralClient(
+      transportWithResponse(
+        {
+          assets: [
+            { ...row, metadata: { ...metadata, futureField: true } },
+            {
+              ...row,
+              metadata: {
+                ...metadata,
+                displaySymbol: "<b>HYPE</b>",
+                logoUri: "not a URI",
+              },
+            },
+            { ...row, metadata: "damaged" },
+            row,
+          ],
+        },
+        []
+      )
+    );
+    const { assets } = await client.getAssets();
+    expect(assets[0]).toMatchObject({ symbol: "wHYPE", decimals: 9, metadata });
+    expect(assets[1]?.metadata).toEqual({
+      displaySymbol: undefined,
+      logoUri: undefined,
+      displayColor: "#50D2C1",
+    });
+    expect(assets[2]?.metadata).toBeUndefined();
+    expect(assets[3]?.metadata).toBeUndefined();
+    expect(assets[0]?.spot?.maxPerTraderBalance).toBe(1000000000n);
+    expect(() =>
+      CollateralAssetsResponseSchema.parse({
+        assets: [{ ...row, spot: { ...config, maxGlobalBalance: "damaged" } }],
+      })
+    ).toThrow();
+  });
 
   it("preserves optional oracle-only pricing metadata without losing integer precision", () => {
     expect(SpotAssetConfigSchema.parse(config).oraclePrice).toBeUndefined();

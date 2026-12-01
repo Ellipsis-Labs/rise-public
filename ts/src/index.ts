@@ -307,3 +307,11 @@ export {
 } from "./_exports/public-api-schemas";
 
 export { compareOrderHistorySortKeys } from "./api/orders/types";
+
+export {
+  fetchCollateralSwapPlan,
+  isCollateralSwapPlanUnavailable,
+  CollateralSwapPlanError,
+  type CollateralSwapPlanRequest,
+  type CollateralSwapPlan,
+} from "./api/collateral/swapPlan";

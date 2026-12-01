@@ -32,6 +32,11 @@ export {
 } from "../api/candles/types";
 
 export {
+  type CollateralAssetPublicMetadata,
+  CollateralAssetPublicMetadataSchema,
+  CollateralDisplayColorSchema,
+  CollateralDisplaySymbolSchema,
+  CollateralLogoUriSchema,
   type CollateralAssetMetadata,
   CollateralAssetMetadataSchema,
   type CollateralAssetTotals,

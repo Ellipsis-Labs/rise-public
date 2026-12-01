@@ -76,3 +76,14 @@ export type {
   SimulatedPositionFillResult,
   SimulatePositionFillInput,
 } from "./compute";
+
+export {
+  projectCollateralSwap,
+  getSwapCollateral,
+  isCollateralSwapAllowed,
+  isMarginTransitionAllowed,
+  QUOTE_COLLATERAL_ASSET_INDEX,
+  type CollateralSwapAsset,
+  type CollateralSwapAccount,
+  type SpotCollateralBalanceAtoms,
+} from "./collateralSwap";

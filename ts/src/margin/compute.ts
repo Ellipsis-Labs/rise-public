@@ -2563,7 +2563,7 @@ const computeLimitOrderMargins = (
   return result;
 };
 
-const computeRiskState = (
+export const computeRiskState = (
   initialMargin: bigint,
   effectiveCollateral: bigint
 ): MarginRiskState => {
