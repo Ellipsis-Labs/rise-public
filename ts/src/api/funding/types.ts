@@ -70,27 +70,31 @@ const RawFundingHourlyEventSchema = z
   })
   .loose();
 
+const toFundingHourlyEvent = (
+  raw: z.infer<typeof RawFundingHourlyEventSchema>
+): FundingHourlyEvent => ({
+  timestamp: toNumber(raw.timestamp, "fundingHourly.events.timestamp"),
+  symbol: requireField(raw.symbol, "fundingHourly.events.symbol"),
+  fundingPayment: requireField(
+    raw.fundingPayment,
+    "fundingHourly.events.fundingPayment"
+  ),
+  fundingRatePercentage: requireField(
+    raw.fundingRatePercentage,
+    "fundingHourly.events.fundingRatePercentage"
+  ),
+  positionSize: requireField(
+    raw.positionSize,
+    "fundingHourly.events.positionSize"
+  ),
+  positionSide: requireField(
+    raw.positionSide,
+    "fundingHourly.events.positionSide"
+  ),
+});
+
 export const FundingHourlyEventSchema: z.ZodType<FundingHourlyEvent> =
-  RawFundingHourlyEventSchema.transform((raw) => ({
-    timestamp: toNumber(raw.timestamp, "fundingHourly.events.timestamp"),
-    symbol: requireField(raw.symbol, "fundingHourly.events.symbol"),
-    fundingPayment: requireField(
-      raw.fundingPayment,
-      "fundingHourly.events.fundingPayment"
-    ),
-    fundingRatePercentage: requireField(
-      raw.fundingRatePercentage,
-      "fundingHourly.events.fundingRatePercentage"
-    ),
-    positionSize: requireField(
-      raw.positionSize,
-      "fundingHourly.events.positionSize"
-    ),
-    positionSide: requireField(
-      raw.positionSide,
-      "fundingHourly.events.positionSide"
-    ),
-  }));
+  RawFundingHourlyEventSchema.transform(toFundingHourlyEvent);
 
 export interface FundingHourlyHistoryResponse {
   events: FundingHourlyEvent[];
@@ -99,7 +103,24 @@ export interface FundingHourlyHistoryResponse {
   hasMore: boolean;
 }
 
-export type TraderFundingHistoryResponse = FundingHourlyHistoryResponse;
+export interface TraderFundingHistoryEvent extends FundingHourlyEvent {
+  subaccountIndex: number;
+}
+
+export const TraderFundingHistoryEventSchema: z.ZodType<TraderFundingHistoryEvent> =
+  RawFundingHourlyEventSchema.extend({
+    subaccountIndex: z.number().int(),
+  }).transform((raw) => ({
+    ...toFundingHourlyEvent(raw),
+    subaccountIndex: raw.subaccountIndex,
+  }));
+
+export interface TraderFundingHistoryResponse {
+  events: TraderFundingHistoryEvent[];
+  prevCursor: string | null;
+  nextCursor: string | null;
+  hasMore: boolean;
+}
 
 const RawFundingHourlyHistoryResponseSchema = z
   .object({
@@ -119,7 +140,14 @@ export const FundingHourlyHistoryResponseSchema: z.ZodType<FundingHourlyHistoryR
   }));
 
 export const TraderFundingHistoryResponseSchema: z.ZodType<TraderFundingHistoryResponse> =
-  FundingHourlyHistoryResponseSchema;
+  RawFundingHourlyHistoryResponseSchema.extend({
+    events: z.array(TraderFundingHistoryEventSchema),
+  }).transform((raw) => ({
+    events: raw.events ?? [],
+    prevCursor: raw.prevCursor ?? null,
+    nextCursor: raw.nextCursor ?? null,
+    hasMore: requireField(raw.hasMore, "traderFundingHistory.hasMore"),
+  }));
 
 export interface FundingRatePoint {
   timestamp: number;
