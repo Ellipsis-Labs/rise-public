@@ -115,6 +115,7 @@ export interface PhoenixTraderStateStoreState {
   lastMessage: TraderStateServerMessage | null;
   messageMeta: TraderStateMessageMeta;
   marginInputs: TraderMarginInputs | null;
+  source?: "cache" | "fetch" | "live";
 }
 
 export interface PhoenixTraderStateSnapshotApi {
@@ -170,6 +171,7 @@ export interface PhoenixTraderStateResource {
   marginInputs(): TraderMarginInputs | null;
   refresh(): Promise<TraderStateSnapshotState | null>;
   reconnect(): void;
+  setActive?: (active: boolean) => void;
   subscribe(
     listener: (
       state: PhoenixTraderStateStoreState,
@@ -190,5 +192,6 @@ export interface PhoenixTraderStateManager {
     params: PhoenixTraderStateResourceParams
   ): PhoenixTraderStateResource | undefined;
   clear(params: PhoenixTraderStateResourceParams): void;
+  setActive?: (active: boolean) => void;
   close(): void;
 }

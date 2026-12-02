@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import z from "zod";
 
 import {
   ACCOUNT_DISCRIMINANTS,
@@ -6,6 +7,7 @@ import {
   getExchangeRunningState,
   isExchangeEffectivelyActive,
 } from "../src";
+import { ExchangeRunningStateSchema } from "../src/api/exchange/types";
 
 const decodeConfiguration = (featureByte = 0) => {
   const bytes = new Uint8Array(2560);
@@ -102,5 +104,20 @@ describe("exchange running state", () => {
         lastRestartSlot: 42n,
       })
     ).toBe("suspended");
+  });
+
+  it("maps unrecognized server running states to unknown for forward compatibility", () => {
+    expect(ExchangeRunningStateSchema.parse("active")).toBe("active");
+    expect(ExchangeRunningStateSchema.parse("maintenance")).toBe("maintenance");
+    expect(ExchangeRunningStateSchema.parse("suspended")).toBe("suspended");
+    expect(ExchangeRunningStateSchema.parse("future_state_v2")).toBe("unknown");
+  });
+
+  it("encodes and converts the running state schema to JSON Schema", () => {
+    expect(ExchangeRunningStateSchema.encode("active")).toBe("active");
+    expect(z.toJSONSchema(ExchangeRunningStateSchema)).toMatchObject({
+      type: "string",
+      enum: ["unknown", "active", "maintenance", "suspended"],
+    });
   });
 });

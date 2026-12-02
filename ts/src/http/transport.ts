@@ -18,6 +18,7 @@ export interface RequestOptions {
   params?: QueryParams;
   headers?: Record<string, string>;
   auth?: "disabled" | "optional" | "required";
+  signal?: AbortSignal;
   /**
    * @deprecated Ignored by the transport and retained only for compatibility.
    */
@@ -100,6 +101,50 @@ function formatHttpErrorMessage(
 // Convenience functions
 // ---------------------------------------------------------------------------
 
+const isAbortError = (error: unknown): boolean =>
+  error instanceof Error && error.name === "AbortError";
+
+const createAbortError = (signal?: AbortSignal): Error => {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  const error = new Error(
+    typeof signal?.reason === "string"
+      ? signal.reason
+      : "The operation was aborted"
+  );
+  error.name = "AbortError";
+  return error;
+};
+
+const raceBodyWithSignal = async <T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<T> => {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    promise.catch(() => {});
+    throw createAbortError(signal);
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(createAbortError(signal));
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+    promise.catch(() => {});
+  }
+};
+
 export async function send<T>(
   transport: HttpTransport,
   method: string,
@@ -114,7 +159,15 @@ export async function send<T>(
       response.headers.get("retry-after")
     );
     const attempts = getRateLimitRetryAttempts(response);
-    const responseBody = await response.text().catch(() => "");
+    const responseBody = await raceBodyWithSignal(
+      response.text(),
+      options?.signal
+    ).catch((error: unknown) => {
+      if (options?.signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
+      return "";
+    });
     const payload = parseErrorPayload(responseBody);
     throw new PhoenixHttpError(
       response.status,
@@ -125,7 +178,10 @@ export async function send<T>(
       attempts
     );
   }
-  const data: unknown = await response.json();
+  const data: unknown = await raceBodyWithSignal(
+    response.json(),
+    options?.signal
+  );
   return schema.parse(data);
 }
 

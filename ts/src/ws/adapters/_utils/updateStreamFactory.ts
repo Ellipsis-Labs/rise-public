@@ -3,6 +3,7 @@ import { createAsyncQueue } from "../../AsyncQueue";
 import type { SubscriptionOptions, WsClient } from "@/ws/types";
 import type { ZodSchema } from "zod";
 import { createSubUnsubMessages } from "./createSubUnsubMessages";
+import { tagStreamConnection } from "@/internal/_streamConnection";
 
 let nextUpdateStreamListenerId = 0;
 
@@ -34,7 +35,18 @@ export interface UpdateStreamOptions {
   buffer?: number;
 }
 
-export interface RefreshableAsyncIterable<T> extends AsyncIterable<T> {
+export interface TransportAwareAsyncIterable<T> extends AsyncIterable<T> {
+  /**
+   * Calls `listener` whenever the socket carrying this stream drops. The
+   * stream stays open and resumes after the client reconnects. Returns a
+   * function that removes the listener.
+   */
+  onTransportDisconnect?(listener: () => void): () => void;
+}
+
+export interface RefreshableAsyncIterable<
+  T,
+> extends TransportAwareAsyncIterable<T> {
   refresh(): void;
 }
 
@@ -74,6 +86,9 @@ export function createUpdateStream<
     let droppedByServer = false;
     let subscriptionError: Error | undefined;
     let inFlightMessages = 0;
+    // Increments each time the client resubscribes on a new socket. Captured
+    // when a frame arrives so updates carry the connection that sent them.
+    let connection = 0;
     const endIfDropped = () => {
       if (droppedByServer && inFlightMessages === 0) {
         if (subscriptionError) {
@@ -83,8 +98,18 @@ export function createUpdateStream<
         }
       }
     };
+    const disconnectListeners = new Set<() => void>();
     const subscriptionOptions: SubscriptionOptions = {
       routingKey,
+      onDisconnect: () => {
+        for (const listener of Array.from(disconnectListeners)) {
+          try {
+            listener();
+          } catch {
+            // Listener errors must not disrupt websocket processing.
+          }
+        }
+      },
       onError: (error, context) => {
         if (context?.terminal === false) return;
         subscriptionError = Object.assign(new Error(error.error), error);
@@ -94,6 +119,9 @@ export function createUpdateStream<
       onClose: () => {
         droppedByServer = true;
         endIfDropped();
+      },
+      onResubscribe: () => {
+        connection += 1;
       },
     };
 
@@ -115,6 +143,7 @@ export function createUpdateStream<
 
     const onMessage = (raw: unknown) => {
       if (isUnknownMessageType(raw, config.messageTypes)) return;
+      const messageConnection = connection;
       inFlightMessages += 1;
       void (async () => {
         try {
@@ -155,10 +184,10 @@ export function createUpdateStream<
 
           if (Array.isArray(result)) {
             for (const update of result) {
-              queue.push(update);
+              queue.push(tagStreamConnection(update, messageConnection));
             }
           } else {
-            queue.push(result);
+            queue.push(tagStreamConnection(result, messageConnection));
           }
         } finally {
           inFlightMessages -= 1;
@@ -178,8 +207,16 @@ export function createUpdateStream<
       { once: true }
     );
 
+    const onTransportDisconnect = (listener: () => void) => {
+      disconnectListeners.add(listener);
+      return () => {
+        disconnectListeners.delete(listener);
+      };
+    };
+
     return {
       refresh,
+      onTransportDisconnect,
       [Symbol.asyncIterator]: () => queue[Symbol.asyncIterator](),
     };
   };

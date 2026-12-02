@@ -473,6 +473,13 @@ const determineMarketChangeKind = (
   if (previous.openInterestCapBaseLots !== next.openInterestCapBaseLots) {
     return "openInterestCap";
   }
+  if (
+    previous.riskFactors.maintenance !== next.riskFactors.maintenance ||
+    previous.riskFactors.backstop !== next.riskFactors.backstop ||
+    previous.riskFactors.highRisk !== next.riskFactors.highRisk
+  ) {
+    return "riskFactors";
+  }
   if (previous.riskFactors.upnl !== next.riskFactors.upnl) {
     return "upnlRiskFactor";
   }

@@ -76,25 +76,56 @@ export const projectPhoenixMarketDataSelectionState = (
   return projected;
 };
 
+const findMarketDataRow = (
+  state: PhoenixMarketDataStoreState,
+  symbol: string
+): PhoenixMarketDataRow | null => {
+  const trimmed = symbol.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const direct = state.marketsBySymbol[trimmed];
+  if (direct !== undefined) {
+    return direct;
+  }
+  const normalized = normalizeSymbol(trimmed);
+  const rowSymbol = state.symbols.find(
+    (candidate) => normalizeSymbol(candidate) === normalized
+  );
+  return rowSymbol ? (state.marketsBySymbol[rowSymbol] ?? null) : null;
+};
+
+const sameSelectionState = (
+  left: PhoenixMarketDataSelectionState,
+  right: PhoenixMarketDataSelectionState
+): boolean =>
+  left.symbol === right.symbol &&
+  left.row === right.row &&
+  left.markPrice === right.markPrice &&
+  left.midPrice === right.midPrice &&
+  left.latestChange === right.latestChange &&
+  left.status === right.status &&
+  left.lastUpdatedMs === right.lastUpdatedMs;
+
 export const selectPhoenixMarketDataRow =
   (symbol: string) =>
   (state: PhoenixMarketDataStoreState): PhoenixMarketDataRow | null =>
-    projectPhoenixMarketDataSelectionState(state, symbol).row;
+    findMarketDataRow(state, symbol);
 
 export const selectMarketDataRow =
   (symbol: string) =>
   (state: PhoenixMarketDataStoreState): PhoenixMarketDataRow | undefined =>
-    selectPhoenixMarketDataRow(symbol)(state) ?? undefined;
+    findMarketDataRow(state, symbol) ?? undefined;
 
 export const selectPhoenixMarkPrice =
   (symbol: string) =>
   (state: PhoenixMarketDataStoreState): number | null =>
-    projectPhoenixMarketDataSelectionState(state, symbol).markPrice;
+    findMarketDataRow(state, symbol)?.markPrice ?? null;
 
 export const selectPhoenixMidPrice =
   (symbol: string) =>
   (state: PhoenixMarketDataStoreState): number | null =>
-    projectPhoenixMarketDataSelectionState(state, symbol).midPrice;
+    findMarketDataRow(state, symbol)?.mid ?? null;
 
 export const createPhoenixMarketDataSelection = (
   marketData: PhoenixMarketData,
@@ -117,8 +148,12 @@ export const createPhoenixMarketDataSelection = (
     if (closed) {
       return;
     }
-    store.setState(
-      projectPhoenixMarketDataSelectionState(state, currentSymbol)
+    const nextState = projectPhoenixMarketDataSelectionState(
+      state,
+      currentSymbol
+    );
+    store.setState((previous) =>
+      sameSelectionState(previous, nextState) ? previous : nextState
     );
   });
 

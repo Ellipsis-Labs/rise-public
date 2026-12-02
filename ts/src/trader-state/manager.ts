@@ -5,6 +5,7 @@ import {
   normalizeBackgroundError,
   runRetryLoop,
 } from "@/internal/_resourceRuntime";
+import { streamConnectionKey } from "@/internal/_streamConnection";
 import { buildSubaccountMarginInputsFromSnapshot } from "@/margin/snapshot";
 import type {
   TraderStateMarketLimitOrderRow,
@@ -40,6 +41,9 @@ import type {
 
 const DEFAULT_RESYNC_BACKOFF_MS = 1_000;
 const HISTORY_LIMIT = 1_000;
+// Out-of-order deltas held per subaccount while waiting for a missing
+// sequence. Exceeding it restarts the subscription for a fresh baseline.
+const MAX_PENDING_DELTAS_PER_SUBACCOUNT = 64;
 
 const EMPTY_MESSAGE_META: TraderStateMessageMeta = {
   lastMessageAtMs: null,
@@ -57,6 +61,26 @@ const EMPTY_SUBACCOUNTS_BY_INDEX: Readonly<
 > = {};
 const EMPTY_MARGIN_INPUTS: TraderMarginInputs | null = null;
 const EMPTY_ORDERS: readonly TraderStateMarketLimitOrderRow[] = [];
+const EMPTY_STATUS: TraderStateStatus = {
+  health: "cold",
+  isConnected: false,
+  isLoading: false,
+  error: null,
+};
+
+const orderBucketOrdersCache = new WeakMap<
+  TraderStateOrderBucket,
+  readonly TraderStateMarketLimitOrderRow[]
+>();
+
+const sameTraderStateStatus = (
+  left: TraderStateStatus,
+  right: TraderStateStatus
+): boolean =>
+  left.health === right.health &&
+  left.isConnected === right.isConnected &&
+  left.isLoading === right.isLoading &&
+  left.error === right.error;
 
 const normalizeTraderPdaIndex = (traderPdaIndex: number | undefined) =>
   Number.isFinite(traderPdaIndex)
@@ -188,6 +212,9 @@ const mergeHistory = <T>(
     merged.push(row);
   }
 
+  if (merged.length === existing.length) {
+    return existing;
+  }
   if (merged.length <= HISTORY_LIMIT) {
     return merged;
   }
@@ -322,7 +349,11 @@ const buildSubaccountSnapshotFromState = (
 };
 
 const buildSubaccountStateFromSnapshot = (
-  snapshot: TraderStateSubaccountSnapshotState
+  snapshot: TraderStateSubaccountSnapshotState,
+  history: Pick<
+    TraderStateSubaccountState,
+    "tradeHistory" | "orderHistory"
+  > = snapshot
 ): TraderStateSubaccountState => {
   const positionsBySymbol: Record<string, TraderStatePositionSnapshot> = {};
   for (const position of snapshot.positions) {
@@ -375,8 +406,8 @@ const buildSubaccountStateFromSnapshot = (
     })),
     splines: snapshot.splines.map(cloneSpline),
     triggers: snapshot.triggers.map(cloneTriggers),
-    tradeHistory: [...snapshot.tradeHistory],
-    orderHistory: [...snapshot.orderHistory],
+    tradeHistory: snapshot.tradeHistory,
+    orderHistory: snapshot.orderHistory,
   };
 
   return {
@@ -396,8 +427,8 @@ const buildSubaccountStateFromSnapshot = (
     splinesBySymbol,
     triggerSymbols,
     triggersBySymbol,
-    tradeHistory: nextSnapshot.tradeHistory,
-    orderHistory: nextSnapshot.orderHistory,
+    tradeHistory: history.tradeHistory,
+    orderHistory: history.orderHistory,
     snapshot: nextSnapshot,
     marginInputs: buildSubaccountMarginInputsFromSnapshot(nextSnapshot),
   };
@@ -696,14 +727,37 @@ const buildStateFromSnapshotMessage = (
   message: TraderStateServerMessage,
   now: number,
   health: TraderStateHealth,
-  previousState: PhoenixTraderStateStoreState
+  previousState: PhoenixTraderStateStoreState,
+  preserveSubaccount?: (
+    subaccountIndex: number,
+    incomingSequence: number
+  ) => boolean
 ): PhoenixTraderStateStoreState => {
   const subaccountsByIndex: Record<number, TraderStateSubaccountState> = {};
-  const subaccountIndices = sortedSubaccountIndices(
+  const computedSubaccountIndices = sortedSubaccountIndices(
     (message.subaccounts ?? []).map((subaccount) => subaccount.subaccountIndex)
   );
+  const subaccountIndices = sameNumberArray(
+    previousState.subaccountIndices,
+    computedSubaccountIndices
+  )
+    ? previousState.subaccountIndices
+    : computedSubaccountIndices;
+  const sameTrader =
+    previousState.authority === message.authority &&
+    previousState.traderPdaIndex === message.traderPdaIndex;
 
   for (const subaccount of message.subaccounts ?? []) {
+    const previousSubaccount = sameTrader
+      ? previousState.subaccountsByIndex[subaccount.subaccountIndex]
+      : undefined;
+    if (
+      previousSubaccount &&
+      preserveSubaccount?.(subaccount.subaccountIndex, subaccount.sequence)
+    ) {
+      subaccountsByIndex[subaccount.subaccountIndex] = previousSubaccount;
+      continue;
+    }
     const snapshot: TraderStateSubaccountSnapshotState = {
       ...subaccount,
       positions: (subaccount.positions ?? []).map(clonePosition),
@@ -713,11 +767,11 @@ const buildStateFromSnapshotMessage = (
       })),
       splines: (subaccount.splines ?? []).map(cloneSpline),
       triggers: (subaccount.triggers ?? []).map(cloneTriggers),
-      tradeHistory: [],
-      orderHistory: [],
+      tradeHistory: previousSubaccount?.snapshot.tradeHistory ?? [],
+      orderHistory: previousSubaccount?.snapshot.orderHistory ?? [],
     };
     subaccountsByIndex[subaccount.subaccountIndex] =
-      buildSubaccountStateFromSnapshot(snapshot);
+      buildSubaccountStateFromSnapshot(snapshot, previousSubaccount);
   }
 
   const snapshot: TraderStateSnapshotState = {
@@ -733,17 +787,22 @@ const buildStateFromSnapshotMessage = (
     ),
   };
 
+  const candidateStatus: TraderStateStatus = {
+    health,
+    isConnected: health === "live",
+    isLoading: false,
+    error: null,
+  };
+  const status = sameTraderStateStatus(previousState.status, candidateStatus)
+    ? previousState.status
+    : candidateStatus;
+
   const previousMessage = previousState.lastMessage;
   return {
     key,
     authority: message.authority,
     traderPdaIndex: message.traderPdaIndex,
-    status: {
-      health,
-      isConnected: health === "live",
-      isLoading: false,
-      error: null,
-    },
+    status,
     snapshot,
     snapshotMeta: buildSnapshotMetadata(snapshot),
     subaccountIndices,
@@ -773,13 +832,67 @@ const buildStateFromSnapshotMessage = (
   };
 };
 
-const applyDeltaMessage = (
+/**
+ * One subaccount delta to apply. `historyOnly` merges the delta's trade and
+ * order history without touching replaceable account state, for deltas whose
+ * state is already covered by a newer baseline or is not yet in sequence.
+ */
+type SubaccountDeltaApplication = {
+  delta: TraderStateSubaccountDelta;
+  historyOnly: boolean;
+  slot: bigint;
+};
+
+const maxAppliedStateSlot = (
+  applications: readonly SubaccountDeltaApplication[]
+): bigint | null => {
+  let maxSlot: bigint | null = null;
+  for (const { historyOnly, slot } of applications) {
+    if (historyOnly) continue;
+    if (maxSlot === null || slot > maxSlot) {
+      maxSlot = slot;
+    }
+  }
+  return maxSlot;
+};
+
+const mergeSubaccountHistory = (
+  current: TraderStateSubaccountState,
+  delta: TraderStateSubaccountDelta
+): TraderStateSubaccountState => {
+  const tradeHistory = mergeHistory(
+    current.tradeHistory,
+    delta.tradeHistory ?? [],
+    makeTradeHistoryId
+  );
+  const orderHistory = mergeHistory(
+    current.orderHistory,
+    delta.orderHistory ?? [],
+    makeOrderHistoryId
+  );
+  if (
+    tradeHistory === current.tradeHistory &&
+    orderHistory === current.orderHistory
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    tradeHistory,
+    orderHistory,
+    snapshot: {
+      ...current.snapshot,
+      tradeHistory: [...tradeHistory],
+      orderHistory: [...orderHistory],
+    },
+  };
+};
+
+const applySubaccountDeltas = (
   current: PhoenixTraderStateStoreState,
-  message: TraderStateServerMessage,
-  now: number,
-  health: TraderStateHealth
+  applications: readonly SubaccountDeltaApplication[]
 ): PhoenixTraderStateStoreState => {
-  if (!current.snapshot) {
+  if (!current.snapshot || applications.length === 0) {
     return current;
   }
 
@@ -788,11 +901,19 @@ const applyDeltaMessage = (
   let subaccountIndices = current.subaccountIndices;
   let changed = false;
 
-  for (const delta of message.deltas ?? []) {
-    const existing =
-      current.subaccountsByIndex[delta.subaccountIndex] ??
-      buildInitialSubaccountState(delta.subaccountIndex);
-    const nextSubaccount = applyDeltaToSubaccount(existing, delta);
+  for (const { delta, historyOnly } of applications) {
+    const existing = subaccountsByIndex[delta.subaccountIndex];
+    let nextSubaccount: TraderStateSubaccountState;
+    if (historyOnly) {
+      if (!existing) continue;
+      nextSubaccount = mergeSubaccountHistory(existing, delta);
+      if (nextSubaccount === existing) continue;
+    } else {
+      nextSubaccount = applyDeltaToSubaccount(
+        existing ?? buildInitialSubaccountState(delta.subaccountIndex),
+        delta
+      );
+    }
 
     if (subaccountsByIndex === current.subaccountsByIndex) {
       subaccountsByIndex = { ...current.subaccountsByIndex };
@@ -800,7 +921,7 @@ const applyDeltaMessage = (
     subaccountsByIndex[delta.subaccountIndex] = nextSubaccount;
     changed = true;
 
-    if (!current.subaccountsByIndex[delta.subaccountIndex]) {
+    if (!existing) {
       const nextIndices = sortedSubaccountIndices([
         ...subaccountIndices,
         delta.subaccountIndex,
@@ -811,40 +932,86 @@ const applyDeltaMessage = (
     }
   }
 
-  const snapshotSubaccounts =
-    changed || current.snapshot.subaccounts.length !== subaccountIndices.length
-      ? subaccountIndices.map(
-          (subaccountIndex) => subaccountsByIndex[subaccountIndex].snapshot
-        )
-      : current.snapshot.subaccounts;
+  if (!changed) {
+    return current;
+  }
 
   const snapshot: TraderStateSnapshotState = {
-    authority: current.snapshot.authority,
-    traderPdaIndex: current.snapshot.traderPdaIndex,
-    slot: message.slot,
-    version: message.version ?? current.snapshot.version,
-    capabilities: message.capabilities ?? current.snapshot.capabilities,
-    makerFeeOverrideMultiplier:
-      message.makerFeeOverrideMultiplier ??
-      current.snapshot.makerFeeOverrideMultiplier,
-    takerFeeOverrideMultiplier:
-      message.takerFeeOverrideMultiplier ??
-      current.snapshot.takerFeeOverrideMultiplier,
-    subaccounts: snapshotSubaccounts,
+    ...current.snapshot,
+    subaccounts: subaccountIndices.map(
+      (subaccountIndex) => subaccountsByIndex[subaccountIndex].snapshot
+    ),
   };
-
   return {
     ...current,
-    status: {
-      health,
-      isConnected: true,
-      isLoading: false,
-      error: null,
-    },
     snapshot,
-    snapshotMeta: buildSnapshotMetadata(snapshot),
     subaccountIndices,
     subaccountsByIndex,
+    marginInputs: buildTraderMarginInputs(
+      snapshot.authority,
+      snapshot.traderPdaIndex,
+      subaccountIndices,
+      subaccountsByIndex
+    ),
+  };
+};
+
+const applyDeltaMessage = (
+  current: PhoenixTraderStateStoreState,
+  message: TraderStateServerMessage,
+  applications: readonly SubaccountDeltaApplication[],
+  messageIsStale: boolean,
+  now: number,
+  health: TraderStateHealth
+): PhoenixTraderStateStoreState => {
+  if (!current.snapshot) {
+    return current;
+  }
+
+  const applied = applySubaccountDeltas(current, applications);
+  const appliedSnapshot = applied.snapshot ?? current.snapshot;
+  const appliedStateSlot =
+    maxAppliedStateSlot(applications) ??
+    ((message.deltas ?? []).length === 0 && !messageIsStale
+      ? message.slot
+      : null);
+  const snapshot: TraderStateSnapshotState =
+    appliedStateSlot === null
+      ? appliedSnapshot
+      : {
+          ...appliedSnapshot,
+          slot:
+            appliedStateSlot > appliedSnapshot.slot
+              ? appliedStateSlot
+              : appliedSnapshot.slot,
+          version: message.version ?? appliedSnapshot.version,
+          capabilities: message.capabilities ?? appliedSnapshot.capabilities,
+          makerFeeOverrideMultiplier:
+            message.makerFeeOverrideMultiplier ??
+            appliedSnapshot.makerFeeOverrideMultiplier,
+          takerFeeOverrideMultiplier:
+            message.takerFeeOverrideMultiplier ??
+            appliedSnapshot.takerFeeOverrideMultiplier,
+        };
+
+  const candidateStatus: TraderStateStatus = {
+    health,
+    isConnected: true,
+    isLoading: false,
+    error: null,
+  };
+  const status = sameTraderStateStatus(current.status, candidateStatus)
+    ? current.status
+    : candidateStatus;
+
+  return {
+    ...applied,
+    status,
+    snapshot,
+    snapshotMeta:
+      snapshot === current.snapshot
+        ? current.snapshotMeta
+        : buildSnapshotMetadata(snapshot),
     lastMessage: message,
     messageMeta: {
       lastMessageAtMs: now,
@@ -862,14 +1029,13 @@ const applyDeltaMessage = (
           : null,
     },
     marginInputs:
-      changed || current.marginInputs === null
-        ? buildTraderMarginInputs(
-            snapshot.authority,
-            snapshot.traderPdaIndex,
-            subaccountIndices,
-            subaccountsByIndex
-          )
-        : current.marginInputs,
+      applied.marginInputs ??
+      buildTraderMarginInputs(
+        snapshot.authority,
+        snapshot.traderPdaIndex,
+        applied.subaccountIndices,
+        applied.subaccountsByIndex
+      ),
   };
 };
 
@@ -881,12 +1047,7 @@ const createInitialStoreState = (
   key,
   authority,
   traderPdaIndex,
-  status: {
-    health: "cold",
-    isConnected: false,
-    isLoading: false,
-    error: null,
-  },
+  status: EMPTY_STATUS,
   snapshot: null,
   snapshotMeta: null,
   subaccountIndices: EMPTY_SUBACCOUNT_INDICES,
@@ -906,7 +1067,27 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     null;
   private streamPromise: Promise<void> | null = null;
   private streamAbort: AbortController | null = null;
+  private streamEpoch = 0;
+  /** Connection that delivered the last live message. */
+  private liveConnection: string | null = null;
+  /** True until the current connection's first snapshot is applied. */
+  private awaitingLiveBaseline = true;
+  /**
+   * Slot of the HTTP snapshot the current state came from. Live deltas below
+   * it only contribute history; cleared once a live snapshot is applied.
+   */
+  private fetchFloorSlot: bigint | null = null;
+  /** Last delta sequence reflected in state, per subaccount, on this connection. */
+  private readonly appliedSequenceBySubaccount = new Map<number, number>();
+  private readonly pendingDeltasBySubaccount = new Map<
+    number,
+    Map<number, { delta: TraderStateSubaccountDelta; slot: bigint }>
+  >();
   private readonly lifecycle = createLifecycle({
+    onDemandStart: () => {
+      this.bootstrapInBackground(false);
+      this.ensureStreamLoop();
+    },
     onDemandStop: () => {
       this.stopStream();
       this.updateStatus((status) => ({
@@ -936,7 +1117,9 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     }
 
     const release = this.lifecycle.retain();
-    void this.ensureBootstrapped(false);
+    if (this.lifecycle.isActive()) {
+      this.bootstrapInBackground(false);
+    }
     this.ensureStreamLoop();
     return release;
   }
@@ -984,9 +1167,15 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     const key = findSymbolKey(subaccount.ordersBySymbol, symbol);
     const bucket = key ? subaccount.ordersBySymbol[key] : undefined;
     if (!bucket) return EMPTY_ORDERS;
-    return bucket.orderSequenceNumbers.map(
+    const cached = orderBucketOrdersCache.get(bucket);
+    if (cached) {
+      return cached;
+    }
+    const list = bucket.orderSequenceNumbers.map(
       (orderSequenceNumber) => bucket.ordersBySequence[orderSequenceNumber]
     );
+    orderBucketOrdersCache.set(bucket, list);
+    return list;
   }
 
   order(
@@ -1030,17 +1219,26 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
   }
 
   reconnect(): void {
-    if (this.lifecycle.isClosed()) return;
+    if (this.lifecycle.isClosed() || !this.lifecycle.isActive()) return;
     this.stopStream();
     this.updateStatus((status) => ({
       ...status,
       health: this.snapshot() ? "recovering" : "cold",
+      isConnected: false,
       isLoading: this.snapshot() === null,
       error: null,
     }));
-    void this.ensureBootstrapped(true).finally(() => {
-      this.ensureStreamLoop();
-    });
+    void this.ensureBootstrapped(true)
+      .catch((error: unknown) => {
+        this.config.onBackgroundError?.(error);
+      })
+      .finally(() => {
+        this.ensureStreamLoop();
+      });
+  }
+
+  setActive(active: boolean): void {
+    this.lifecycle.setActive(active);
   }
 
   subscribe(
@@ -1074,10 +1272,14 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     updater: (status: TraderStateStatus) => TraderStateStatus
   ): void {
     const current = this.store.getState();
+    const nextStatus = updater(current.status);
+    if (sameTraderStateStatus(current.status, nextStatus)) {
+      return;
+    }
     this.store.setState(
       {
         ...current,
-        status: updater(current.status),
+        status: nextStatus,
       },
       true
     );
@@ -1086,6 +1288,20 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
   private stopStream(): void {
     this.streamAbort?.abort();
     this.streamAbort = null;
+    this.liveConnection = null;
+    this.resetConnectionOrdering();
+  }
+
+  private resetConnectionOrdering(): void {
+    this.awaitingLiveBaseline = true;
+    this.appliedSequenceBySubaccount.clear();
+    this.pendingDeltasBySubaccount.clear();
+  }
+
+  private bootstrapInBackground(force: boolean): void {
+    void this.ensureBootstrapped(force).catch((error: unknown) => {
+      this.config.onBackgroundError?.(error);
+    });
   }
 
   private ensureStreamLoop(): void {
@@ -1114,8 +1330,14 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
       onController: (controller) => {
         this.streamAbort = controller;
       },
-      stream: (signal) =>
-        this.config.traderState!(this.authority, this.traderPdaIndex, signal),
+      stream: (signal) => {
+        this.streamEpoch += 1;
+        return this.config.traderState!(
+          this.authority,
+          this.traderPdaIndex,
+          signal
+        );
+      },
       onMessage: (update) => {
         const message: TraderStateServerMessage = {
           channel: "traderState",
@@ -1130,13 +1352,27 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
           subaccounts: update.subaccounts ?? [],
           deltas: update.deltas ?? [],
         };
-        this.applyMessage(message, "live");
+        const connection = streamConnectionKey(this.streamEpoch, update);
+        if (connection !== this.liveConnection) {
+          this.liveConnection = connection;
+          this.resetConnectionOrdering();
+        }
+        this.applyLiveMessage(message);
       },
       onDisconnect: () => {
         this.updateStatus((status) => ({
           ...status,
           health: this.snapshot() ? "recovering" : "cold",
-          isConnected: this.snapshot() !== null,
+          isConnected: false,
+        }));
+      },
+      onTransportDisconnect: () => {
+        const current = this.store.getState().status;
+        if (!current.isConnected && current.health !== "bootstrapped") return;
+        this.updateStatus((status) => ({
+          ...status,
+          health: this.snapshot() ? "recovering" : "cold",
+          isConnected: false,
         }));
       },
       onError: (error) => {
@@ -1148,7 +1384,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
         this.updateStatus((status) => ({
           ...status,
           health: this.snapshot() ? "recovering" : "cold",
-          isConnected: this.snapshot() !== null,
+          isConnected: false,
           error: normalizedError,
         }));
       },
@@ -1162,17 +1398,226 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     });
   }
 
-  private applyMessage(
-    message: TraderStateServerMessage,
-    health: TraderStateHealth
-  ): void {
+  private applyFetchedSnapshot(message: TraderStateServerMessage): void {
     const current = this.store.getState();
-    const now = Date.now();
-    const next =
-      message.messageType === "snapshot"
-        ? buildStateFromSnapshotMessage(this.key, message, now, health, current)
-        : applyDeltaMessage(current, message, now, health);
-    this.store.setState(next, true);
+    if (current.snapshot !== null) {
+      if (message.slot < current.snapshot.slot) {
+        return;
+      }
+      if (message.slot === current.snapshot.slot && current.source === "live") {
+        return;
+      }
+    }
+    this.fetchFloorSlot = message.slot;
+    const next = buildStateFromSnapshotMessage(
+      this.key,
+      message,
+      Date.now(),
+      "bootstrapped",
+      current
+    );
+    this.store.setState({ ...next, source: "fetch" }, true);
+  }
+
+  private applyLiveMessage(message: TraderStateServerMessage): void {
+    if (message.messageType === "snapshot") {
+      this.applyLiveSnapshot(message);
+    } else {
+      this.applyLiveDelta(message);
+    }
+  }
+
+  private applyLiveSnapshot(message: TraderStateServerMessage): void {
+    const current = this.store.getState();
+    const isBaseline = this.awaitingLiveBaseline;
+    const acceptState =
+      isBaseline ||
+      current.snapshot === null ||
+      message.slot >= current.snapshot.slot;
+
+    if (!acceptState) {
+      const status: TraderStateStatus = {
+        health: "live",
+        isConnected: true,
+        isLoading: false,
+        error: null,
+      };
+      if (!sameTraderStateStatus(current.status, status)) {
+        this.store.setState({ ...current, status }, true);
+      }
+      return;
+    }
+
+    this.awaitingLiveBaseline = false;
+    this.fetchFloorSlot = null;
+    let next: PhoenixTraderStateStoreState = {
+      ...buildStateFromSnapshotMessage(
+        this.key,
+        message,
+        Date.now(),
+        "live",
+        current,
+        (subaccountIndex, incomingSequence) => {
+          if (isBaseline) return false;
+          const applied = this.appliedSequenceBySubaccount.get(subaccountIndex);
+          return applied !== undefined && incomingSequence < applied;
+        }
+      ),
+      source: "live",
+    };
+
+    // Advance sequence watermarks only for subaccounts whose snapshot state was accepted.
+    for (const subaccount of message.subaccounts ?? []) {
+      const applied = this.appliedSequenceBySubaccount.get(
+        subaccount.subaccountIndex
+      );
+      if (
+        isBaseline ||
+        applied === undefined ||
+        subaccount.sequence >= applied
+      ) {
+        this.appliedSequenceBySubaccount.set(
+          subaccount.subaccountIndex,
+          subaccount.sequence
+        );
+      }
+    }
+
+    const drained: SubaccountDeltaApplication[] = [];
+    for (const subaccountIndex of Array.from(
+      this.pendingDeltasBySubaccount.keys()
+    )) {
+      drained.push(...this.drainPendingDeltas(subaccountIndex));
+    }
+    next = applySubaccountDeltas(next, drained);
+    const drainedSlot = maxAppliedStateSlot(drained);
+    if (
+      drainedSlot !== null &&
+      next.snapshot !== null &&
+      drainedSlot > next.snapshot.slot
+    ) {
+      const snapshot: TraderStateSnapshotState = {
+        ...next.snapshot,
+        slot: drainedSlot,
+      };
+      next = {
+        ...next,
+        snapshot,
+        snapshotMeta: buildSnapshotMetadata(snapshot),
+      };
+    }
+    if (next !== current) {
+      this.store.setState(next, true);
+    }
+  }
+
+  private applyLiveDelta(message: TraderStateServerMessage): void {
+    if (this.store.getState().snapshot === null) {
+      return;
+    }
+    const applications: SubaccountDeltaApplication[] = [];
+    let overflowed = false;
+
+    for (const delta of message.deltas ?? []) {
+      const { subaccountIndex, sequence } = delta;
+      const applied = this.appliedSequenceBySubaccount.get(subaccountIndex);
+      if (applied !== undefined && sequence <= applied) {
+        applications.push({ delta, historyOnly: true, slot: message.slot });
+        continue;
+      }
+      if (applied !== undefined && sequence > applied + 1) {
+        let pending = this.pendingDeltasBySubaccount.get(subaccountIndex);
+        if (!pending) {
+          pending = new Map();
+          this.pendingDeltasBySubaccount.set(subaccountIndex, pending);
+        }
+        pending.set(sequence, { delta, slot: message.slot });
+        overflowed ||= pending.size > MAX_PENDING_DELTAS_PER_SUBACCOUNT;
+        // State waits for the missing sequence; history events are final.
+        applications.push({ delta, historyOnly: true, slot: message.slot });
+        continue;
+      }
+      this.appliedSequenceBySubaccount.set(subaccountIndex, sequence);
+      applications.push({
+        delta,
+        historyOnly: this.isBelowFetchFloor(message.slot),
+        slot: message.slot,
+      });
+      applications.push(...this.drainPendingDeltas(subaccountIndex));
+    }
+
+    const messageIsStale = this.isBelowFetchFloor(message.slot);
+    const next = applyDeltaMessage(
+      this.store.getState(),
+      message,
+      applications,
+      messageIsStale,
+      Date.now(),
+      "live"
+    );
+    this.store.setState(
+      messageIsStale ? next : { ...next, source: "live" },
+      true
+    );
+
+    if (overflowed) {
+      this.resubscribeForBaseline();
+    }
+  }
+
+  /**
+   * Returns pending deltas that now follow the applied sequence, in order,
+   * and discards pending deltas the applied sequence already covers.
+   */
+  private drainPendingDeltas(
+    subaccountIndex: number
+  ): SubaccountDeltaApplication[] {
+    const pending = this.pendingDeltasBySubaccount.get(subaccountIndex);
+    const applied = this.appliedSequenceBySubaccount.get(subaccountIndex);
+    if (!pending || applied === undefined) {
+      return [];
+    }
+
+    for (const sequence of Array.from(pending.keys())) {
+      if (sequence <= applied) {
+        pending.delete(sequence);
+      }
+    }
+
+    const drained: SubaccountDeltaApplication[] = [];
+    let next = applied + 1;
+    for (let entry = pending.get(next); entry; entry = pending.get(next)) {
+      pending.delete(next);
+      drained.push({
+        delta: entry.delta,
+        historyOnly: this.isBelowFetchFloor(entry.slot),
+        slot: entry.slot,
+      });
+      this.appliedSequenceBySubaccount.set(subaccountIndex, next);
+      next += 1;
+    }
+
+    if (pending.size === 0) {
+      this.pendingDeltasBySubaccount.delete(subaccountIndex);
+    }
+    return drained;
+  }
+
+  private isBelowFetchFloor(slot: bigint): boolean {
+    return this.fetchFloorSlot !== null && slot < this.fetchFloorSlot;
+  }
+
+  /**
+   * Restarts the subscription when a sequence gap does not close. The new
+   * subscription starts with a snapshot; merged history is kept.
+   */
+  private resubscribeForBaseline(): void {
+    this.stopStream();
+    this.updateStatus((status) => ({
+      ...status,
+      health: this.snapshot() ? "recovering" : "cold",
+      isConnected: false,
+    }));
   }
 
   private async ensureBootstrapped(
@@ -1212,8 +1657,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
         traderPdaIndex: this.traderPdaIndex,
       })
       .then((response) => {
-        const message = toServerMessage(response);
-        this.applyMessage(message, "bootstrapped");
+        this.applyFetchedSnapshot(toServerMessage(response));
         this.ensureStreamLoop();
         return this.snapshot();
       })
@@ -1222,15 +1666,23 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
           error instanceof Error
             ? error
             : new Error("Failed to bootstrap trader state");
+        // The websocket stream reports its own connection state; an HTTP
+        // failure does not disconnect a stream that is still delivering.
+        const current = this.store.getState();
+        const streamConnected = current.status.isConnected;
         this.store.setState(
           {
-            ...this.store.getState(),
+            ...current,
             status: {
-              ...this.store.getState().status,
+              ...current.status,
               isLoading: false,
-              isConnected: this.snapshot() !== null,
+              isConnected: streamConnected,
               error: normalizedError,
-              health: this.snapshot() ? "recovering" : "cold",
+              health: streamConnected
+                ? "live"
+                : this.snapshot()
+                  ? "recovering"
+                  : "cold",
             },
           },
           true
@@ -1248,6 +1700,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
 class PhoenixTraderStateManagerImpl implements PhoenixTraderStateManager {
   private readonly resources =
     createResourceRegistry<PhoenixTraderStateResourceImpl>();
+  private active = true;
 
   constructor(private readonly config: PhoenixTraderStateManagerConfig) {}
 
@@ -1262,17 +1715,26 @@ class PhoenixTraderStateManagerImpl implements PhoenixTraderStateManager {
       normalizedParams.authority,
       normalizedParams.traderPdaIndex
     );
-    return this.resources.getOrCreate(
-      key,
-      () =>
-        new PhoenixTraderStateResourceImpl(
-          normalizedParams,
-          this.config,
-          () => {
-            this.resources.delete(key);
-          }
-        )
-    );
+    return this.resources.getOrCreate(key, () => {
+      const resource = new PhoenixTraderStateResourceImpl(
+        normalizedParams,
+        this.config,
+        () => {
+          this.resources.delete(key);
+        }
+      );
+      if (!this.active) {
+        resource.setActive(false);
+      }
+      return resource;
+    });
+  }
+
+  setActive(active: boolean): void {
+    this.active = active;
+    for (const resource of this.resources.values()) {
+      resource.setActive(active);
+    }
   }
 
   async prefetch(

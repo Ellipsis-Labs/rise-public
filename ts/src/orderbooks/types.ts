@@ -60,6 +60,7 @@ export interface PhoenixOrderbookStoreState {
   timestamp: number | null;
   timestampMs: number | null;
   lastUpdatedMs: number | null;
+  source?: "cache" | "fetch" | "live";
 }
 
 export interface PhoenixOrderbookBootstrapSnapshot {
@@ -96,6 +97,7 @@ export interface PhoenixOrderbookResource {
   snapshot(): PhoenixOrderbookSnapshot | null;
   refresh(): Promise<PhoenixOrderbookSnapshot | null>;
   reconnect(): void;
+  setActive?: (active: boolean) => void;
   subscribe(
     listener: (
       state: PhoenixOrderbookStoreState,
@@ -118,6 +120,7 @@ export interface PhoenixOrderbookManager {
     input: PhoenixOrderbookResourceInput,
     options?: PhoenixOrderbookRequestOptions
   ): PhoenixOrderbookResource | undefined;
+  setActive?: (active: boolean) => void;
   clear(
     input: PhoenixOrderbookResourceInput,
     options?: PhoenixOrderbookRequestOptions

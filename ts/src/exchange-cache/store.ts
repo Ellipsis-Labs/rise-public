@@ -188,26 +188,6 @@ const deepFreeze = <T>(value: T): Readonly<T> => {
   return value as Readonly<T>;
 };
 
-const normalizeSnapshot = (
-  snapshot: ExchangeSnapshotView
-): ExchangeSnapshotView => {
-  const normalized: ExchangeSnapshotView = {
-    version: snapshot.version,
-    ...(snapshot.sequenceNumber !== undefined
-      ? { sequenceNumber: snapshot.sequenceNumber }
-      : {}),
-    slot: BigInt(snapshot.slot),
-    slotIndex: snapshot.slotIndex,
-    exchange: cloneExchange(snapshot.exchange),
-    markets: snapshot.markets.map(cloneMarket),
-    ...(snapshot.spotCollaterals !== undefined
-      ? { spotCollaterals: snapshot.spotCollaterals.map(cloneCollateralAsset) }
-      : {}),
-  };
-  sortMarkets(normalized.markets);
-  return normalized;
-};
-
 const toLifecycle = (marketStatus: string): ExchangeMarketLifecycle => {
   const normalized = marketStatus.trim().toLowerCase();
   if (normalized === MARKET_STATUS_ACTIVE) {
@@ -289,6 +269,24 @@ const sameMarketPublicMetadata = (
   );
 };
 
+const sameMarketStatusSummary = (
+  left: ExchangeMarketStatusSummary | undefined,
+  right: ExchangeMarketStatusSummary
+): boolean =>
+  left !== undefined &&
+  left.symbol === right.symbol &&
+  left.marketStatus === right.marketStatus &&
+  left.lifecycle === right.lifecycle &&
+  left.isActive === right.isActive &&
+  left.isGated === right.isGated &&
+  left.isClosed === right.isClosed;
+
+const preserveStringArray = (
+  previous: readonly string[] | undefined,
+  next: readonly string[]
+): readonly string[] =>
+  previous && sameStringArray(previous, next) ? previous : next;
+
 const sameSpotOraclePrice = (
   left: SpotOraclePrice | null | undefined,
   right: SpotOraclePrice | null | undefined
@@ -323,8 +321,40 @@ const buildIndexedSnapshot = (
   snapshot: ExchangeSnapshotView,
   previous?: IndexedSnapshot | null
 ): IndexedSnapshot => {
-  const normalized = normalizeSnapshot(snapshot);
+  const previousMarketsByRef = previous
+    ? new Set(previous.snapshot.markets)
+    : null;
+  const reusedSpotCollaterals =
+    previous != null &&
+    snapshot.spotCollaterals !== undefined &&
+    snapshot.spotCollaterals === previous.snapshot.spotCollaterals;
+  const normalized: ExchangeSnapshotView = {
+    version: snapshot.version,
+    ...(snapshot.sequenceNumber !== undefined
+      ? { sequenceNumber: snapshot.sequenceNumber }
+      : {}),
+    slot: BigInt(snapshot.slot),
+    slotIndex: snapshot.slotIndex,
+    exchange:
+      previous && snapshot.exchange === previous.snapshot.exchange
+        ? previous.snapshot.exchange
+        : cloneExchange(snapshot.exchange),
+    markets: snapshot.markets.map((market) =>
+      previousMarketsByRef?.has(market) ? market : cloneMarket(market)
+    ),
+    ...(snapshot.spotCollaterals !== undefined
+      ? {
+          spotCollaterals: reusedSpotCollaterals
+            ? previous.snapshot.spotCollaterals
+            : snapshot.spotCollaterals.map(cloneCollateralAsset),
+        }
+      : {}),
+  };
+  sortMarkets(normalized.markets);
   for (const market of normalized.markets) {
+    if (previousMarketsByRef?.has(market)) {
+      continue;
+    }
     const previousMetadata = previous?.marketMetadataBySymbol[market.symbol];
     if (
       market.metadata &&
@@ -334,12 +364,15 @@ const buildIndexedSnapshot = (
       market.metadata = previousMetadata;
     }
   }
-  for (const asset of normalized.spotCollaterals ?? []) {
-    const prevPrice = previous?.spotOraclePricesByAssetIndex[asset.assetIndex];
-    if (!prevPrice || !asset.spot) continue;
-    const incomingPrice = asset.spot.oraclePrice;
-    if (!incomingPrice || isOlderSpotOraclePrice(prevPrice, incomingPrice)) {
-      asset.spot.oraclePrice = { ...prevPrice };
+  if (!reusedSpotCollaterals) {
+    for (const asset of normalized.spotCollaterals ?? []) {
+      const prevPrice =
+        previous?.spotOraclePricesByAssetIndex[asset.assetIndex];
+      if (!prevPrice || !asset.spot) continue;
+      const incomingPrice = asset.spot.oraclePrice;
+      if (!incomingPrice || isOlderSpotOraclePrice(prevPrice, incomingPrice)) {
+        asset.spot.oraclePrice = { ...prevPrice };
+      }
     }
   }
   const frozen = deepFreeze(normalized);
@@ -367,7 +400,11 @@ const buildIndexedSnapshot = (
     marketMetadataByAssetId[market.assetId] = metadata;
     marketMetadataByPubkey[market.marketPubkey] = metadata;
 
-    const summary = buildMarketStatusSummary(market);
+    const computedSummary = buildMarketStatusSummary(market);
+    const previousSummary = previous?.marketStatusBySymbol[symbol];
+    const summary = sameMarketStatusSummary(previousSummary, computedSummary)
+      ? previousSummary!
+      : computedSummary;
     marketStatusBySymbol[symbol] = summary;
     if (summary.isActive) {
       activeSymbols.push(market.symbol);
@@ -404,10 +441,22 @@ const buildIndexedSnapshot = (
     marketMetadataBySymbol,
     marketMetadataByAssetId,
     marketMetadataByPubkey,
-    marketSymbols: sortSymbols(frozen.markets.map((market) => market.symbol)),
-    activeMarketSymbols: sortSymbols(activeSymbols),
-    gatedMarketSymbols: sortSymbols(gatedSymbols),
-    closedMarketSymbols: sortSymbols(closedSymbols),
+    marketSymbols: preserveStringArray(
+      previous?.marketSymbols,
+      sortSymbols(frozen.markets.map((market) => market.symbol))
+    ),
+    activeMarketSymbols: preserveStringArray(
+      previous?.activeMarketSymbols,
+      sortSymbols(activeSymbols)
+    ),
+    gatedMarketSymbols: preserveStringArray(
+      previous?.gatedMarketSymbols,
+      sortSymbols(gatedSymbols)
+    ),
+    closedMarketSymbols: preserveStringArray(
+      previous?.closedMarketSymbols,
+      sortSymbols(closedSymbols)
+    ),
     marketStatusBySymbol,
     spotCollateralsByAssetIndex,
     spotOraclePricesByAssetIndex,
@@ -1047,6 +1096,8 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
         return "openInterestCap";
       case "maxLiquidationSizeUpdated":
         return "maxLiquidationSize";
+      case "riskFactorsUpdated":
+        return "riskFactors";
       case "upnlRiskFactorUpdated":
         return "upnlRiskFactor";
       case "upnlRiskFactorForWithdrawalsUpdated":
@@ -1093,6 +1144,19 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
       case "maxLiquidationSizeUpdated":
         nextMarket.maxLiquidationSizeBaseLots = update.newBaseLots;
         return nextMarket;
+      case "riskFactorsUpdated": {
+        const [maintenanceBps, backstopBps, highRiskBps] = update.newBps;
+        nextMarket.riskFactors = {
+          ...nextMarket.riskFactors,
+          maintenance: maintenanceBps / 100,
+          maintenanceBps,
+          backstop: backstopBps / 100,
+          backstopBps,
+          highRisk: highRiskBps / 100,
+          highRiskBps,
+        };
+        return nextMarket;
+      }
       case "upnlRiskFactorUpdated":
         nextMarket.riskFactors = {
           ...nextMarket.riskFactors,

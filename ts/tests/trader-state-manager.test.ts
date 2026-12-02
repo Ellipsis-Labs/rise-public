@@ -10,6 +10,7 @@ import {
 import {
   TraderStateSubaccountDeltaSchema,
   TraderStateSubaccountSnapshotSchema,
+  type TraderStateTradeHistoryDelta,
 } from "@/api/traders/traderState";
 
 const CAPABILITIES = {
@@ -109,6 +110,58 @@ const createPushPort = () => {
 
   return { push, traderState };
 };
+
+const fill = (fillId: string, slot: number): TraderStateTradeHistoryDelta => ({
+  timestamp: slot,
+  slot,
+  slotIndex: 0,
+  instructionIndex: 0,
+  eventIndex: 0,
+  market: "SOL-PERP",
+  instructionType: "Fill",
+  tradeType: "limit",
+  fillId,
+  baseQtyBefore: "0",
+  baseQtyAfter: "1",
+  size: "1",
+  liquidity: "taker",
+  price: "100",
+  fee: "0.01",
+  realizedPnl: "0",
+  signature: `sig-${fillId}`,
+});
+
+const deltaUpdate = (
+  slot: bigint,
+  delta: Partial<TraderStateUpdate["deltas"][number]> & {
+    subaccountIndex: number;
+    sequence: number;
+    collateral: string;
+  }
+): TraderStateUpdate => ({
+  authority: "authority-1",
+  traderPdaIndex: 0,
+  slot,
+  messageType: "delta",
+  version: 1,
+  capabilities: CAPABILITIES,
+  makerFeeOverrideMultiplier: 1,
+  takerFeeOverrideMultiplier: 1,
+  subaccounts: [],
+  deltas: [
+    {
+      positions: [],
+      orders: [],
+      splines: [],
+      triggers: [],
+      tradeHistory: [],
+      orderHistory: [],
+      ...delta,
+    },
+  ],
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 describe("createPhoenixTraderStateManager", () => {
   it("hydrates every subaccount when HTTP margin calculation fails", async () => {
@@ -504,6 +557,28 @@ describe("createPhoenixTraderStateManager", () => {
     expect(resource.subaccount(0)?.tradeHistory[0]?.fillId).toBe("fill-1");
     expect(resource.subaccount(0)?.tradeHistory[0]?.signature).toBe("sig-1");
 
+    // Heartbeat snapshots carry no history; retained history keeps its identity.
+    const retained = resource.subaccount(0)!;
+    port.push({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+      slot: 13n,
+      messageType: "snapshot",
+      version: 1,
+      capabilities: CAPABILITIES,
+      makerFeeOverrideMultiplier: 1,
+      takerFeeOverrideMultiplier: 1,
+      subaccounts: createSnapshotResponse().snapshot.subaccounts,
+      deltas: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(resource.subaccount(0)?.tradeHistory).toBe(retained.tradeHistory);
+    expect(resource.subaccount(0)?.orderHistory).toBe(retained.orderHistory);
+    expect(resource.snapshot()?.subaccounts[0].tradeHistory).toBe(
+      retained.snapshot.tradeHistory
+    );
+
     release();
     manager.close();
   });
@@ -591,6 +666,514 @@ describe("createPhoenixTraderStateManager", () => {
     );
 
     unsubscribe();
+    release();
+    manager.close();
+  });
+
+  it("marks isConnected false on stream disconnect and error while keeping the last snapshot", async () => {
+    const manager = createPhoenixTraderStateManager({
+      api: {
+        getTraderStateSnapshot: async () => createSnapshotResponse(),
+      },
+      resyncBackoffMs: 60_000,
+      traderState: async function* () {
+        yield {
+          authority: "authority-1",
+          traderPdaIndex: 0,
+          slot: 11n,
+          messageType: "delta",
+          version: 1,
+          capabilities: CAPABILITIES,
+          makerFeeOverrideMultiplier: 1,
+          takerFeeOverrideMultiplier: 1,
+          subaccounts: [],
+          deltas: [],
+        };
+        throw new Error("ws disconnected");
+      },
+    });
+
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(resource.status().health).toBe("recovering");
+    expect(resource.status().isConnected).toBe(false);
+    expect(resource.status().error?.message).toBe("ws disconnected");
+    expect(resource.snapshot()?.slot).toBe(11n);
+
+    release();
+    manager.close();
+  });
+
+  it("keeps a live stream connected when an HTTP refresh fails", async () => {
+    const port = createPushPort();
+    let failHttp = false;
+    const manager = createPhoenixTraderStateManager({
+      api: {
+        getTraderStateSnapshot: async () => {
+          if (failHttp) throw new Error("http unavailable");
+          return createSnapshotResponse();
+        },
+      },
+      traderState: port.traderState,
+    });
+
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+    port.push({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+      slot: 11n,
+      messageType: "delta",
+      version: 1,
+      capabilities: CAPABILITIES,
+      makerFeeOverrideMultiplier: 1,
+      takerFeeOverrideMultiplier: 1,
+      subaccounts: [],
+      deltas: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(resource.status().health).toBe("live");
+
+    failHttp = true;
+    await expect(resource.refresh()).rejects.toThrow("http unavailable");
+
+    expect(resource.status()).toMatchObject({
+      health: "live",
+      isConnected: true,
+      isLoading: false,
+    });
+    expect(resource.status().error?.message).toBe("http unavailable");
+    expect(resource.snapshot()?.slot).toBe(11n);
+
+    release();
+    manager.close();
+  });
+
+  it("ignores stale out-of-order deltas and tracks source metadata", async () => {
+    const port = createPushPort();
+    const manager = createPhoenixTraderStateManager({
+      api: {
+        getTraderStateSnapshot: async () => createSnapshotResponse(),
+      },
+      traderState: port.traderState,
+    });
+
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+    expect(resource.store.getState().source).toBe("fetch");
+
+    // Apply slot 12, sequence 2
+    port.push({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+      slot: 12n,
+      messageType: "delta",
+      version: 1,
+      capabilities: CAPABILITIES,
+      makerFeeOverrideMultiplier: 1,
+      takerFeeOverrideMultiplier: 1,
+      subaccounts: [],
+      deltas: [
+        {
+          subaccountIndex: 0,
+          sequence: 2,
+          collateral: "1500",
+          positions: [],
+          orders: [],
+          splines: [],
+          triggers: [],
+          tradeHistory: [],
+          orderHistory: [],
+        },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(resource.subaccount(0)?.collateral).toBe("1500");
+    expect(resource.store.getState().source).toBe("live");
+
+    // Stale lower-slot / duplicate-sequence delta must be ignored
+    port.push({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+      slot: 11n,
+      messageType: "delta",
+      version: 1,
+      capabilities: CAPABILITIES,
+      makerFeeOverrideMultiplier: 1,
+      takerFeeOverrideMultiplier: 1,
+      subaccounts: [],
+      deltas: [
+        {
+          subaccountIndex: 0,
+          sequence: 2,
+          collateral: "999",
+          positions: [],
+          orders: [],
+          splines: [],
+          triggers: [],
+          tradeHistory: [],
+          orderHistory: [],
+        },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(resource.subaccount(0)?.collateral).toBe("1500");
+
+    release();
+    manager.close();
+  });
+
+  it("resets sequence tracking on reconnect so post-reconnect fills and order history at sequence 1 are not dropped", async () => {
+    let connectionCount = 0;
+    const manager = createPhoenixTraderStateManager({
+      api: {
+        getTraderStateSnapshot: async () => createSnapshotResponse(),
+      },
+      resyncBackoffMs: 10,
+      traderState: async function* () {
+        connectionCount += 1;
+        if (connectionCount === 1) {
+          yield {
+            authority: "authority-1",
+            traderPdaIndex: 0,
+            slot: 12n,
+            messageType: "delta",
+            version: 1,
+            capabilities: CAPABILITIES,
+            makerFeeOverrideMultiplier: 1,
+            takerFeeOverrideMultiplier: 1,
+            subaccounts: [],
+            deltas: [
+              {
+                subaccountIndex: 0,
+                sequence: 3,
+                collateral: "1100",
+                positions: [],
+                orders: [],
+                splines: [],
+                triggers: [],
+                tradeHistory: [
+                  {
+                    timestamp: 1,
+                    slot: 12,
+                    slotIndex: 0,
+                    instructionIndex: 0,
+                    eventIndex: 0,
+                    market: "SOL-PERP",
+                    instructionType: "Fill",
+                    tradeType: "limit",
+                    fillId: "fill-before-reconnect",
+                    baseQtyBefore: "0",
+                    baseQtyAfter: "1",
+                    size: "1",
+                    liquidity: "maker",
+                    price: "100",
+                    fee: "0.01",
+                    realizedPnl: "0",
+                    signature: "sig-before",
+                  },
+                ],
+                orderHistory: [],
+              },
+            ],
+          };
+          // Drop connection 1
+          return;
+        }
+
+        if (connectionCount === 2) {
+          // Server restarts sequence at 1 on the new connection
+          yield {
+            authority: "authority-1",
+            traderPdaIndex: 0,
+            slot: 15n,
+            messageType: "delta",
+            version: 1,
+            capabilities: CAPABILITIES,
+            makerFeeOverrideMultiplier: 1,
+            takerFeeOverrideMultiplier: 1,
+            subaccounts: [],
+            deltas: [
+              {
+                subaccountIndex: 0,
+                sequence: 1,
+                collateral: "1200",
+                positions: [],
+                orders: [],
+                splines: [],
+                triggers: [],
+                tradeHistory: [
+                  {
+                    timestamp: 2,
+                    slot: 15,
+                    slotIndex: 0,
+                    instructionIndex: 0,
+                    eventIndex: 0,
+                    market: "SOL-PERP",
+                    instructionType: "Fill",
+                    tradeType: "limit",
+                    fillId: "fill-after-reconnect",
+                    baseQtyBefore: "1",
+                    baseQtyAfter: "2",
+                    size: "1",
+                    liquidity: "taker",
+                    price: "101",
+                    fee: "0.02",
+                    realizedPnl: "0",
+                    signature: "sig-after",
+                  },
+                ],
+                orderHistory: [
+                  {
+                    timestamp: 2,
+                    slot: 15,
+                    slotIndex: 0,
+                    instructionIndex: 0,
+                    eventIndex: 1,
+                    market: "SOL-PERP",
+                    instructionType: "PlaceLimitOrder",
+                    orderType: "limit",
+                    side: "bid",
+                    orderId: "ord-after-reconnect",
+                    price: "101",
+                    size: "1",
+                    status: "filled",
+                    signature: "sig-after",
+                  },
+                ],
+              },
+            ],
+          };
+          // Keep stream open until aborted
+          await new Promise(() => {});
+        }
+      },
+    });
+
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (resource.subaccount(0)?.collateral === "1200") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    expect(connectionCount).toBe(2);
+    expect(resource.subaccount(0)?.collateral).toBe("1200");
+    expect(
+      resource.subaccount(0)?.tradeHistory.map((row) => row.fillId)
+    ).toEqual(["fill-before-reconnect", "fill-after-reconnect"]);
+    expect(
+      resource.subaccount(0)?.orderHistory.map((row) => row.orderId)
+    ).toEqual(["ord-after-reconnect"]);
+
+    release();
+    manager.close();
+  });
+
+  it("records a delayed fill from a subaccount whose state a newer HTTP snapshot already covers", async () => {
+    const port = createPushPort();
+    let httpSlot = 10;
+    const manager = createPhoenixTraderStateManager({
+      api: {
+        getTraderStateSnapshot: async () => ({
+          ...createSnapshotResponse(),
+          slot: httpSlot,
+        }),
+      },
+      traderState: port.traderState,
+    });
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+
+    port.push(
+      deltaUpdate(12n, { subaccountIndex: 0, sequence: 1, collateral: "1100" })
+    );
+    await settle();
+
+    httpSlot = 15;
+    await resource.refresh();
+    expect(resource.snapshot()?.slot).toBe(15n);
+
+    port.push(
+      deltaUpdate(14n, {
+        subaccountIndex: 1,
+        sequence: 1,
+        collateral: "1",
+        tradeHistory: [fill("fill-sub1", 14)],
+      })
+    );
+    await settle();
+
+    expect(
+      resource.subaccount(1)?.tradeHistory.map((row) => row.fillId)
+    ).toEqual(["fill-sub1"]);
+    // The slot 15 snapshot already reflects this delta's account state.
+    expect(resource.subaccount(1)?.collateral).toBe("500");
+    expect(resource.snapshot()?.slot).toBe(15n);
+
+    release();
+    manager.close();
+  });
+
+  it("applies a delta that arrives after a later sequence instead of dropping it", async () => {
+    const port = createPushPort();
+    const manager = createPhoenixTraderStateManager({
+      api: { getTraderStateSnapshot: async () => createSnapshotResponse() },
+      traderState: port.traderState,
+    });
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+    expect(resource.position(0, "SOL-PERP")).not.toBeNull();
+
+    port.push(
+      deltaUpdate(11n, { subaccountIndex: 0, sequence: 1, collateral: "1100" })
+    );
+    port.push(
+      deltaUpdate(13n, {
+        subaccountIndex: 0,
+        sequence: 3,
+        collateral: "1300",
+        tradeHistory: [fill("fill-3", 13)],
+      })
+    );
+    await settle();
+    // Sequence 3 waits for 2; its fill is already visible.
+    expect(resource.subaccount(0)?.collateral).toBe("1100");
+
+    port.push(
+      deltaUpdate(12n, {
+        subaccountIndex: 0,
+        sequence: 2,
+        collateral: "1200",
+        positions: [{ symbol: "SOL-PERP", change: "closed" }],
+        tradeHistory: [fill("fill-2", 12)],
+      })
+    );
+    await settle();
+
+    expect(resource.position(0, "SOL-PERP")).toBeNull();
+    expect(resource.subaccount(0)?.collateral).toBe("1300");
+    expect(
+      resource
+        .subaccount(0)
+        ?.tradeHistory.map((row) => row.fillId)
+        .sort()
+    ).toEqual(["fill-2", "fill-3"]);
+
+    release();
+    manager.close();
+  });
+
+  it("keeps a live snapshot's sequence watermark so an older same-slot delta cannot regress it", async () => {
+    const port = createPushPort();
+    const manager = createPhoenixTraderStateManager({
+      api: { getTraderStateSnapshot: async () => createSnapshotResponse() },
+      traderState: port.traderState,
+    });
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+
+    const snapshot = createSnapshotResponse();
+    port.push({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+      slot: 12n,
+      messageType: "snapshot",
+      version: 1,
+      capabilities: CAPABILITIES,
+      makerFeeOverrideMultiplier: 1,
+      takerFeeOverrideMultiplier: 1,
+      subaccounts: snapshot.snapshot.subaccounts.map((subaccount) =>
+        subaccount.subaccountIndex === 0
+          ? { ...subaccount, sequence: 7, collateral: "2000" }
+          : subaccount
+      ),
+      deltas: [],
+    });
+    await settle();
+    expect(resource.subaccount(0)?.collateral).toBe("2000");
+
+    port.push(
+      deltaUpdate(12n, { subaccountIndex: 0, sequence: 6, collateral: "999" })
+    );
+    await settle();
+    expect(resource.subaccount(0)?.collateral).toBe("2000");
+
+    release();
+    manager.close();
+  });
+
+  it("does not fetch while paused and reports reconnect bootstrap failures", async () => {
+    let calls = 0;
+    let fail = false;
+    const errors: unknown[] = [];
+    const manager = createPhoenixTraderStateManager({
+      api: {
+        getTraderStateSnapshot: async () => {
+          calls += 1;
+          if (fail) throw new Error("snapshot unavailable");
+          return createSnapshotResponse();
+        },
+      },
+      onBackgroundError: (error) => errors.push(error),
+    });
+    manager.setActive?.(false);
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    resource.reconnect();
+    await settle();
+    expect(calls).toBe(0);
+
+    manager.setActive?.(true);
+    await settle();
+    expect(calls).toBe(1);
+    expect(resource.snapshot()?.slot).toBe(10n);
+
+    fail = true;
+    resource.reconnect();
+    expect(resource.status().isConnected).toBe(false);
+    await settle();
+    expect(calls).toBe(2);
+    expect(errors).toEqual([new Error("snapshot unavailable")]);
+    expect(resource.status().health).toBe("recovering");
+
     release();
     manager.close();
   });

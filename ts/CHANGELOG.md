@@ -3,6 +3,33 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.12.1 - 2026-12-02
+
+Source Phoenix commit: `56d3f9fd32d55d6018d5990cebf90db4774045d2`
+
+### Summary
+
+- Fixes `PhoenixHttpClient` and the HTTP transport so a caller's `AbortSignal` (new `RequestOptions.signal`) cancels requests at every stage: auth/session lookup, extra-header resolution, in-flight fetch, 429 retry waits, and response-body reads. Aborts reject with an `AbortError`.
+- Stabilizes the trader-state, orderbook, and market-data resources across WebSocket drops and reconnects.
+  - Status flips to `recovering` with `isConnected: false` when the socket closes, and returns to `live` after reconnect.
+  - Stale or out-of-order updates are ignored.
+  - Delta sequencing restarts correctly on a replacement socket.
+  - A failed HTTP refresh no longer marks a live stream as disconnected.
+- Adds opt-in pause/resume via `setActive?(active)` on the market-data, orderbook, and trader-state managers and resources. While paused, no streams or fetches are opened, and cached data is kept. Adds an optional `source` field (`"cache" | "fetch" | "live"`) to the orderbook and trader-state store state. Adds `onDisconnect` and `onResubscribe` callbacks to `SubscriptionOptions`.
+- Improves Zustand reactivity: market selectors return stable references, and selection stores skip notifications when an unrelated market updates. Trader-state history keeps its identity across heartbeat snapshots.
+- Adds support for `riskFactorsUpdated` exchange market updates. The new `"riskFactors"` change kind is emitted when maintenance, backstop, or high-risk thresholds change. `ExchangeRunningStateSchema` now decodes unrecognized server states as `"unknown"`.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- If you switch exhaustively on `ExchangeCacheMarketChangeKind` or `ExchangeMarketParameterUpdate`, handle the new `"riskFactors"` and `"riskFactorsUpdated"` members to keep compiling.
+- `ExchangeRunningStateSchema` is now a Zod codec. `parse` still returns the same union, but any code that relied on unknown running states failing validation will now see `"unknown"`.
+- `setActive` and `source` are optional, so existing manager implementations and consumers still compile.
+- `ws` is bumped in the lockfile (8.21.0 to 8.23.1). This does not affect the published API.
+
 ## v0.12.0 - 2026-12-01
 
 Source Phoenix commit: `850c3e149b98461d5d2a7acf9aabd7801874bd94`

@@ -92,6 +92,18 @@ export interface SubscriptionOptions {
    * reconnect; subscribe again to retry.
    */
   onClose?: () => void;
+  /**
+   * Called when the socket carrying this subscription closes or fails. The
+   * listener is kept and resubscribed once the client reconnects.
+   */
+  onDisconnect?: () => void;
+  /**
+   * Called when the client sends this subscription again on a new socket,
+   * before any frame from that socket is delivered to `onMessage`. Frames
+   * after this call come from a new server subscription, so per-subscription
+   * ordering such as sequence numbers starts over.
+   */
+  onResubscribe?: () => void;
 }
 
 export interface WsClient {

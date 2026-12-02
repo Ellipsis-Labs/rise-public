@@ -34,10 +34,26 @@ const normalizeSymbol = (symbol: string): string => symbol.trim().toLowerCase();
 const findRowSymbol = (
   state: PhoenixMarketDataStoreState,
   symbol: string
-): string | undefined =>
-  state.symbols.find(
-    (candidate) => normalizeSymbol(candidate) === normalizeSymbol(symbol)
+): string | undefined => {
+  const trimmed = symbol.trim();
+  if (trimmed && trimmed in state.marketsBySymbol) {
+    return trimmed;
+  }
+  const normalized = normalizeSymbol(trimmed);
+  return state.symbols.find(
+    (candidate) => normalizeSymbol(candidate) === normalized
   );
+};
+
+type StreamPosition = { slot: bigint; slotIndex: number };
+
+const isOlderPosition = (
+  next: StreamPosition,
+  latest: StreamPosition | undefined
+): boolean =>
+  latest !== undefined &&
+  (next.slot < latest.slot ||
+    (next.slot === latest.slot && next.slotIndex < latest.slotIndex));
 
 const sortSymbols = (symbols: Iterable<string>): readonly string[] =>
   Array.from(symbols).sort((left, right) => left.localeCompare(right));
@@ -104,8 +120,7 @@ const preserveRowReference = (
     previous.lastMidSlot === next.lastMidSlot &&
     previous.lastMidSlotIndex === next.lastMidSlotIndex &&
     previous.lastMarkPriceSlot === next.lastMarkPriceSlot &&
-    previous.lastMarkPriceSlotIndex === next.lastMarkPriceSlotIndex &&
-    previous.lastUpdatedMs === next.lastUpdatedMs
+    previous.lastMarkPriceSlotIndex === next.lastMarkPriceSlotIndex
   ) {
     return previous;
   }
@@ -263,6 +278,15 @@ class PhoenixMarketDataImpl implements PhoenixMarketData {
   private readonly markPriceTasks = new Map<string, Promise<void>>();
   private readonly markPriceAborts = new Map<string, AbortController>();
   private exchangeUnsubscribe: (() => void) | null = null;
+  /**
+   * Latest accepted stream position per normalized symbol. Advances on every
+   * accepted update, including ones that leave the row unchanged.
+   */
+  private readonly midPositionBySymbol = new Map<string, StreamPosition>();
+  private readonly markPricePositionBySymbol = new Map<
+    string,
+    StreamPosition
+  >();
   private exchangeSymbols: readonly string[] = EMPTY_SYMBOLS;
   private streamConnections = {
     allMids: false,
@@ -332,7 +356,16 @@ class PhoenixMarketDataImpl implements PhoenixMarketData {
     }
 
     this.stopStreams();
-    this.ensureActive();
+    if (this.lifecycle.isActive()) {
+      this.ensureActive();
+    }
+  }
+
+  setActive(active: boolean): void {
+    this.lifecycle.setActive(active);
+    if (!active) {
+      this.stopStreams();
+    }
   }
 
   close(): void {
@@ -796,6 +829,18 @@ class PhoenixMarketDataImpl implements PhoenixMarketData {
       midsBySymbol.set(normalized, mid);
     }
 
+    const position: StreamPosition = {
+      slot: update.slot,
+      slotIndex: update.slotIndex,
+    };
+    for (const symbol of Array.from(midsBySymbol.keys())) {
+      if (isOlderPosition(position, this.midPositionBySymbol.get(symbol))) {
+        midsBySymbol.delete(symbol);
+      } else {
+        this.midPositionBySymbol.set(symbol, position);
+      }
+    }
+
     const symbols = sortSymbols(midsBySymbol.keys());
     if (symbols.length === 0) {
       return;
@@ -819,9 +864,13 @@ class PhoenixMarketDataImpl implements PhoenixMarketData {
         const canonical = findRowSymbol(state, symbol) ?? symbol;
         const previous =
           marketsBySymbol[canonical] ?? createEmptyRow(canonical);
+        const nextMid = midsBySymbol.get(symbol) ?? previous.mid;
+        if (nextMid === previous.mid && previous.lastMidSlot !== null) {
+          continue;
+        }
         const next = preserveRowReference(previous, {
           ...previous,
-          mid: midsBySymbol.get(symbol) ?? previous.mid,
+          mid: nextMid,
           lastMidSlot: update.slot,
           lastMidSlotIndex: update.slotIndex,
           lastUpdatedMs: receivedAtMs,
@@ -1043,6 +1092,15 @@ class PhoenixMarketDataImpl implements PhoenixMarketData {
   }
 
   private applyMarkPrice(update: MarkPriceUpdate): void {
+    const symbol = normalizeSymbol(update.symbol);
+    const position: StreamPosition = {
+      slot: update.slot,
+      slotIndex: update.slotIndex,
+    };
+    if (isOlderPosition(position, this.markPricePositionBySymbol.get(symbol))) {
+      return;
+    }
+    this.markPricePositionBySymbol.set(symbol, position);
     this.upsertRow(update.symbol, (previous) => {
       const receivedAtMs = Date.now();
       const next = {

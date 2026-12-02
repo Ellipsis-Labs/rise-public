@@ -133,6 +133,13 @@ export interface MaxLiquidationSizeUpdated {
   newBaseLots: bigint;
 }
 
+/** Risk tier thresholds `[maintenance, backstop, highRisk]` in basis points. */
+export interface RiskFactorsUpdated {
+  kind: "riskFactorsUpdated";
+  previousBps: [number, number, number];
+  newBps: [number, number, number];
+}
+
 export interface UpnlRiskFactorUpdated {
   kind: "upnlRiskFactorUpdated";
   previous: number;
@@ -186,6 +193,7 @@ export type ExchangeMarketParameterUpdate =
   | MarkPriceParametersUpdated
   | OpenInterestCapUpdated
   | MaxLiquidationSizeUpdated
+  | RiskFactorsUpdated
   | UpnlRiskFactorUpdated
   | UpnlRiskFactorForWithdrawalsUpdated
   | FundingParametersUpdated
@@ -272,6 +280,7 @@ const KNOWN_MARKET_PARAMETER_UPDATE_KINDS = new Set([
   "markPriceParametersUpdated",
   "openInterestCapUpdated",
   "maxLiquidationSizeUpdated",
+  "riskFactorsUpdated",
   "upnlRiskFactorUpdated",
   "upnlRiskFactorForWithdrawalsUpdated",
   "fundingParametersUpdated",
@@ -481,6 +490,8 @@ const MarketDeletedOpSchema = z.object({
   assetId: z.number(),
 });
 
+const riskTierBpsSchema = z.tuple([z.number(), z.number(), z.number()]);
+
 const exchangeMarketParameterUpdateSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("cancelRiskFactorUpdated"),
@@ -513,6 +524,11 @@ const exchangeMarketParameterUpdateSchema = z.discriminatedUnion("kind", [
     kind: z.literal("maxLiquidationSizeUpdated"),
     previousBaseLots: numericBigint("previousBaseLots"),
     newBaseLots: numericBigint("newBaseLots"),
+  }),
+  z.object({
+    kind: z.literal("riskFactorsUpdated"),
+    previousBps: riskTierBpsSchema,
+    newBps: riskTierBpsSchema,
   }),
   z.object({
     kind: z.literal("upnlRiskFactorUpdated"),

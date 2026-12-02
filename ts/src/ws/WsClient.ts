@@ -61,6 +61,10 @@ const RESPONSE_MISMATCH_CLOSE = {
   code: 4001,
   reason: "subscription_response_mismatch",
 } as const;
+const TRADER_RESUBSCRIBE_CLOSE = {
+  code: 4002,
+  reason: "trader_resubscribe",
+} as const;
 
 type SubscriptionListener = {
   routingKey: string;
@@ -68,6 +72,8 @@ type SubscriptionListener = {
   onMessage: (data: unknown) => void;
   onError?: SubscriptionOptions["onError"];
   onClose?: SubscriptionOptions["onClose"];
+  onDisconnect?: SubscriptionOptions["onDisconnect"];
+  onResubscribe?: SubscriptionOptions["onResubscribe"];
 };
 
 /** A subscribe or unsubscribe frame sent on the current socket, unanswered. */
@@ -156,6 +162,10 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
   const subscriptionRegistry = new Map<string, Subscription>();
   const subscriptionListeners = new Map<string, SubscriptionListener>();
   const listenerKeysByRoutingKey = new Map<string, Set<string>>();
+  // Trader routing keys unsubscribed on the current socket. Reopening one
+  // rotates the socket so in-flight frames from the prior server subscription
+  // cannot seed the new listener's sequence watermark.
+  const unsubscribedTraderRoutingKeysOnSocket = new Set<string>();
   const serverErrorListeners = new Set<WsServerErrorListener>();
   if (opts.onServerError) {
     serverErrorListeners.add(opts.onServerError);
@@ -530,8 +540,10 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
         }
       },
       onResub: () => {
-        const [listener] = getListenersForRoutingKey(routingKey);
+        const listeners = getListenersForRoutingKey(routingKey);
+        const [listener] = listeners;
         if (!listener) return;
+        notifyListeners(listeners, (current) => current.onResubscribe?.());
         sendSubscriptionMessage(listener.subMsg, routingKey);
       },
     });
@@ -794,6 +806,12 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
     }
   };
 
+  const notifyDisconnect = () => {
+    notifyListeners(Array.from(subscriptionListeners.values()), (listener) =>
+      listener.onDisconnect?.()
+    );
+  };
+
   const onClose = async (
     socket: WebSocket,
     evt?: { code?: number; reason?: string }
@@ -807,6 +825,7 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
       reason: evt?.reason,
     });
     ws = undefined;
+    notifyDisconnect();
     flushEffects();
   };
 
@@ -873,6 +892,7 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
     } catch {
       // Best-effort close.
     }
+    notifyDisconnect();
     flushEffects();
 
     const error = createConnectionError("WebSocket connection error", {
@@ -1045,9 +1065,14 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
     clearReconnectTimer();
     clearIdleCloseTimer();
 
+    let exitedWithoutDemand = false;
     connectInFlight = (async () => {
       try {
         const protocol = await resolveProtocol();
+        if (lifecycle.isClosing || !shouldMaintainConnection()) {
+          exitedWithoutDemand = !lifecycle.isClosing;
+          return;
+        }
         if (protocol === DEFER_CONNECT_FOR_SESSION_OWNER) {
           return;
         }
@@ -1084,6 +1109,7 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
           }
           lifecycle.send({ type: "SOCKET_OPEN" });
           resetResponseTracking();
+          unsubscribedTraderRoutingKeysOnSocket.clear();
           armHeartbeat(websocket);
           for (const sub of subscriptionRegistry.values()) {
             sub.onResub?.();
@@ -1124,6 +1150,13 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
       flushEffects();
       if (!shouldMaintainConnection()) {
         scheduleIdleClose();
+      } else if (
+        exitedWithoutDemand &&
+        !lifecycle.isClosing &&
+        !ws &&
+        !reconnectTimer
+      ) {
+        ensureConnection();
       }
       if (!lifecycle.isClosing && deferredScheduleImmediate) {
         deferredScheduleImmediate = false;
@@ -1162,11 +1195,22 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
         onMessage,
         onError: options?.onError,
         onClose: options?.onClose,
+        onDisconnect: options?.onDisconnect,
+        onResubscribe: options?.onResubscribe,
       });
       syncRoutingSubscription(routingKey);
       ensureConnection();
 
       if (canUseCurrentSocketForMessage(subMsg)) {
+        if (
+          (isFirstRoutingListener || existingListener) &&
+          subMsg.subscription.type === "traderState" &&
+          unsubscribedTraderRoutingKeysOnSocket.has(routingKey) &&
+          ws
+        ) {
+          closeSocketForReconnect(ws, TRADER_RESUBSCRIBE_CLOSE);
+          return;
+        }
         // A caller's `allMids` rides on the heartbeat's server subscription.
         const coveredByHeartbeat =
           heartbeat !== null &&
@@ -1208,6 +1252,9 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
         subscriptionIdentity(unsubMsg.subscription) === HEARTBEAT_IDENTITY;
       if (canUseCurrentSocketForMessage(unsubMsg)) {
         if (isLastRoutingListener && !keepForHeartbeat) {
+          if (listener.subMsg.subscription.type === "traderState") {
+            unsubscribedTraderRoutingKeysOnSocket.add(listener.routingKey);
+          }
           sendSubscriptionMessage(unsubMsg, listener.routingKey);
         }
       }
@@ -1258,9 +1305,11 @@ export const createWsClient = (opts: WsClientOpts): WsClient => {
       clearAuthRefreshRetryTimer();
       sessionUnsub?.();
       ws?.close();
+      notifyDisconnect();
       subscriptionRegistry.clear();
       subscriptionListeners.clear();
       listenerKeysByRoutingKey.clear();
+      unsubscribedTraderRoutingKeysOnSocket.clear();
       customChannelRegistry.clear();
       lifecycle.stop();
     },

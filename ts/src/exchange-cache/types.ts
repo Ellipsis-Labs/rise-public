@@ -55,6 +55,7 @@ export type ExchangeCacheMarketChangeKind =
   | "markPriceParameters"
   | "openInterestCap"
   | "maxLiquidationSize"
+  | "riskFactors"
   | "upnlRiskFactor"
   | "upnlRiskFactorForWithdrawals"
   | "fundingParameters"

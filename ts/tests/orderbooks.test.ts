@@ -274,4 +274,318 @@ describe("orderbook manager", () => {
     release();
     manager.close();
   });
+
+  it("marks isConnected false on stream error while preserving the last snapshot", async () => {
+    let attempts = 0;
+    const manager = createPhoenixOrderbookManager({
+      api: {
+        getOrderbook: async (symbol) => ({
+          symbol,
+          slot: 1,
+          timestamp: 1_700_000_000,
+          bids: [[100, 2]],
+          asks: [[102, 3]],
+          mid: 101,
+        }),
+      },
+      resyncBackoffMs: 60_000,
+      l2Book: async function* () {
+        attempts += 1;
+        if (attempts === 1) {
+          yield {
+            market: "SOL-PERP",
+            ts: 1_700_000_500,
+            slot: 2n,
+            bids: [[101, 5]],
+            asks: [[103, 4]],
+          };
+          throw new Error("stream dropped");
+        }
+      },
+    });
+
+    const resource = manager.resource("SOL-PERP");
+    const release = resource.retain();
+
+    await waitUntil(() => resource.status().error !== null);
+    expect(resource.status().health).toBe("recovering");
+    expect(resource.status().isConnected).toBe(false);
+    expect(resource.snapshot()?.slot).toBe(2n);
+
+    release();
+    manager.close();
+  });
+
+  it("keeps a live stream connected when an HTTP refresh fails", async () => {
+    const { queues, l2Book } = createL2BookPort();
+    let failHttp = false;
+    const manager = createPhoenixOrderbookManager({
+      api: {
+        getOrderbook: async (symbol) => {
+          if (failHttp) throw new Error("http unavailable");
+          return {
+            symbol,
+            slot: 1,
+            timestamp: 1_700_000_000,
+            bids: [[100, 2]],
+            asks: [[102, 3]],
+          };
+        },
+      },
+      l2Book,
+    });
+
+    const resource = manager.resource("SOL-PERP");
+    const release = resource.retain();
+    await resource.ready();
+    await waitUntil(() => queues.length > 0);
+    queues.at(-1)!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_500,
+      slot: 2n,
+      bids: [[101, 4]],
+      asks: [[103, 5]],
+    });
+    await waitUntil(() => resource.status().health === "live");
+
+    failHttp = true;
+    await expect(resource.refresh()).rejects.toThrow("http unavailable");
+
+    expect(resource.status()).toMatchObject({
+      health: "live",
+      isConnected: true,
+      isLoading: false,
+    });
+    expect(resource.status().error?.message).toBe("http unavailable");
+    expect(resource.snapshot()?.slot).toBe(2n);
+
+    release();
+    manager.close();
+  });
+
+  it("preserves status reference and skips notifications on duplicate live frames", async () => {
+    const { queues, l2Book } = createL2BookPort();
+    const manager = createPhoenixOrderbookManager({
+      api: {
+        getOrderbook: async (symbol) => ({
+          symbol,
+          slot: 1,
+          timestamp: 1_700_000_000,
+          bids: [[100, 2]],
+          asks: [[102, 3]],
+          mid: 101,
+        }),
+      },
+      l2Book,
+    });
+
+    const resource = manager.resource("SOL-PERP");
+    const release = resource.retain();
+    await waitUntil(() => queues.length > 0);
+
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_500,
+      slot: 2n,
+      bids: [[101, 5]],
+      asks: [[103, 4]],
+    });
+    await waitUntil(() => resource.status().health === "live");
+
+    const statusBefore = resource.status();
+    let notifications = 0;
+    const unsub = resource.subscribe(() => {
+      notifications += 1;
+    });
+
+    // Identical frame should not notify subscribers or allocate a new status
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_500,
+      slot: 2n,
+      bids: [[101, 5]],
+      asks: [[103, 4]],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(notifications).toBe(0);
+    expect(resource.status()).toBe(statusBefore);
+
+    // Price change on live stream keeps the same status object reference
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_600,
+      slot: 3n,
+      bids: [[101.5, 5]],
+      asks: [[103, 4]],
+    });
+    await waitUntil(() => resource.snapshot()?.slot === 3n);
+    expect(resource.status()).toBe(statusBefore);
+
+    unsub();
+    release();
+    manager.close();
+  });
+
+  it("ignores slot regressions within an epoch and pauses/resumes streams via setActive", async () => {
+    const { queues, l2Book } = createL2BookPort();
+    const manager = createPhoenixOrderbookManager({
+      api: {
+        getOrderbook: async (symbol) => ({
+          symbol,
+          slot: 1,
+          timestamp: 1_700_000_000,
+          bids: [[100, 2]],
+          asks: [[102, 3]],
+          mid: 101,
+        }),
+      },
+      l2Book,
+    });
+
+    const resource = manager.resource("SOL-PERP");
+    const release = resource.retain();
+    await waitUntil(() => queues.length === 1);
+
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_500,
+      slot: 5n,
+      bids: [[105, 1]],
+      asks: [[107, 1]],
+    });
+    await waitUntil(() => resource.snapshot()?.slot === 5n);
+    expect(resource.store.getState().source).toBe("live");
+
+    // Out-of-order lower slot within the same epoch must be ignored
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_400,
+      slot: 3n,
+      bids: [[90, 9]],
+      asks: [[92, 9]],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(resource.snapshot()?.slot).toBe(5n);
+    expect(resource.snapshot()?.bestBid?.price).toBe(105);
+
+    // Pausing stops the active stream while preserving cached data; resuming opens a new stream
+    manager.setActive?.(false);
+    expect(resource.status().isConnected).toBe(false);
+    expect(resource.snapshot()?.slot).toBe(5n);
+
+    manager.setActive?.(true);
+    await waitUntil(() => queues.length === 2);
+
+    release();
+    manager.close();
+  });
+
+  it("keeps a live book over equal-slot, unslotted, and older slot-index updates", async () => {
+    const { queues, l2Book } = createL2BookPort();
+    let httpSlot: number | null = 1;
+    const manager = createPhoenixOrderbookManager({
+      api: {
+        getOrderbook: async (symbol) => ({
+          symbol,
+          slot: httpSlot,
+          timestamp: 1_700_000_000,
+          bids: [[50, 1]],
+          asks: [[52, 1]],
+        }),
+      },
+      l2Book,
+    });
+    const resource = manager.resource("SOL-PERP");
+    const release = resource.retain();
+    await waitUntil(() => queues.length === 1);
+
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_500,
+      slot: 5n,
+      slotIndex: 2,
+      bids: [[105, 1]],
+      asks: [[107, 1]],
+    });
+    await waitUntil(() => resource.snapshot()?.bestBid?.price === 105);
+
+    httpSlot = 5;
+    await resource.refresh();
+    expect(resource.snapshot()?.bestBid?.price).toBe(105);
+    expect(resource.store.getState().source).toBe("live");
+
+    httpSlot = null;
+    await resource.refresh();
+    expect(resource.snapshot()?.bestBid?.price).toBe(105);
+    expect(resource.store.getState().source).toBe("live");
+
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_400,
+      slot: 5n,
+      slotIndex: 1,
+      bids: [[90, 1]],
+      asks: [[92, 1]],
+    });
+    queues[0]!.push({
+      market: "SOL-PERP",
+      ts: 1_700_000_600,
+      slot: 5n,
+      slotIndex: 3,
+      bids: [[106, 1]],
+      asks: [[108, 1]],
+    });
+    await waitUntil(() => resource.snapshot()?.bestBid?.price === 106);
+
+    httpSlot = 6;
+    await resource.refresh();
+    expect(resource.snapshot()?.bestBid?.price).toBe(50);
+    expect(resource.store.getState().source).toBe("fetch");
+
+    release();
+    manager.close();
+  });
+
+  it("does not fetch while paused and reports reconnect bootstrap failures", async () => {
+    let calls = 0;
+    let fail = false;
+    const errors: unknown[] = [];
+    const manager = createPhoenixOrderbookManager({
+      api: {
+        getOrderbook: async (symbol) => {
+          calls += 1;
+          if (fail) throw new Error("orderbook unavailable");
+          return {
+            symbol,
+            slot: 1,
+            timestamp: 1_700_000_000,
+            bids: [[100, 1]],
+            asks: [[102, 1]],
+          };
+        },
+      },
+      onBackgroundError: (error) => errors.push(error),
+    });
+    manager.setActive?.(false);
+    const resource = manager.resource("SOL-PERP");
+    const release = resource.retain();
+    resource.reconnect();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toBe(0);
+
+    manager.setActive?.(true);
+    await waitUntil(() => resource.snapshot()?.slot === 1n);
+    expect(calls).toBe(1);
+
+    fail = true;
+    resource.reconnect();
+    expect(resource.status().isConnected).toBe(false);
+    await waitUntil(() => errors.length === 1);
+    expect(calls).toBe(2);
+    expect(errors).toEqual([new Error("orderbook unavailable")]);
+
+    release();
+    manager.close();
+  });
 });

@@ -122,6 +122,7 @@ export interface PhoenixMarketData {
   market(symbol: string): PhoenixMarketDataRow | undefined;
   resource(symbol: string): PhoenixMarketDataResource;
   reconnect(): void;
+  setActive?: (active: boolean) => void;
   close(): void;
 }
 

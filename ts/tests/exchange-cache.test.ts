@@ -850,6 +850,39 @@ describe("exchange cache", () => {
         next
       );
     }
+    const riskFactorsDelta = strictSchema.parse({
+      channel: "exchange",
+      messageType: "delta",
+      version: 1,
+      sequenceNumber: 24n,
+      slot: 4n,
+      slotIndex: 5,
+      ops: [
+        {
+          kind: "marketParameterUpdated",
+          symbol: "SOL-PERP",
+          update: {
+            kind: "riskFactorsUpdated",
+            previousBps: [500, 800, 1_200],
+            newBps: [625, 450, 1_250],
+          },
+        },
+      ],
+    });
+    if (riskFactorsDelta.messageType !== "delta") {
+      throw new Error("expected risk factors delta");
+    }
+    store.applyDelta(riskFactorsDelta);
+    expect(store.market("sol-perp")?.riskFactors).toMatchObject({
+      maintenance: 6.25,
+      maintenanceBps: 625,
+      backstop: 4.5,
+      backstopBps: 450,
+      highRisk: 12.5,
+      highRiskBps: 1_250,
+      upnl: 90,
+      cancelOrder: 2.5,
+    });
     expect(store.marketByAssetId(1)?.symbol).toBe("SOL-PERP");
     expect(store.marketByPubkey("sol-market")?.symbol).toBe("SOL-PERP");
     expect(store.instructionContext("SOL-PERP")?.market.assetId).toBe(1);
@@ -874,6 +907,14 @@ describe("exchange cache", () => {
         (event) =>
           event.type === "marketUpdated" &&
           event.change === "displayName" &&
+          event.symbol === "SOL-PERP"
+      )
+    ).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "marketUpdated" &&
+          event.change === "riskFactors" &&
           event.symbol === "SOL-PERP"
       )
     ).toBe(true);
