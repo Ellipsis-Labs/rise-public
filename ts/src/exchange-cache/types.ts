@@ -4,7 +4,10 @@ import type {
   ExchangeStateSnapshot,
   MarketPublicMetadata,
 } from "@/api/exchange/types";
-import type { CollateralAssetMetadata } from "@/api/collateral/types";
+import type {
+  CollateralAssetMetadata,
+  SpotOraclePrice,
+} from "@/api/collateral/types";
 import type { StoreApi } from "zustand/vanilla";
 import type {
   ExchangeDeltaMsg,
@@ -12,6 +15,7 @@ import type {
   ExchangeSnapshotMsg,
 } from "@/ws/adapters/exchange";
 import type { ExchangePort } from "@/ws/adapters/exchange";
+import type { SpotCollateralStatsUpdate } from "@/ws/adapters/spot-collateral-stats/wire";
 import type { PhoenixPdaClient } from "@/pdaClient";
 
 export type ExchangeCacheHealth =
@@ -171,6 +175,10 @@ export interface PhoenixExchangeStoreState {
   gatedMarketSymbols: readonly string[];
   closedMarketSymbols: readonly string[];
   marketStatusBySymbol: Readonly<Record<string, ExchangeMarketStatusSummary>>;
+  spotCollateralsByAssetIndex?: Readonly<
+    Record<number, CollateralAssetMetadata>
+  >;
+  spotOraclePricesByAssetIndex?: Readonly<Record<number, SpotOraclePrice>>;
   latestChange: ExchangeRelevantChange | null;
   recentChanges: readonly ExchangeRelevantChange[];
   latestChangeBySymbol: Readonly<Record<string, ExchangeRelevantChange>>;
@@ -198,6 +206,15 @@ export interface PhoenixExchangeCacheStore {
   readonly store: PhoenixExchangeStore;
   snapshot(): Readonly<ExchangeSnapshotView>;
   spotCollaterals(): readonly CollateralAssetMetadata[];
+  spotCollateralByAssetIndex?: (
+    assetIndex: number
+  ) => CollateralAssetMetadata | undefined;
+  spotOraclePrice?: (assetIndex: number) => SpotOraclePrice | undefined;
+  spotOraclePrices?: () => Readonly<Record<number, SpotOraclePrice>>;
+  applySpotOraclePrices?: (
+    updates: Readonly<Record<number, SpotOraclePrice>>
+  ) => void;
+  applySpotCollateralStats?: (update: SpotCollateralStatsUpdate) => void;
   market(symbol: string): ExchangeMarketSnapshot | undefined;
   marketByAssetId(assetId: number): ExchangeMarketSnapshot | undefined;
   marketByPubkey(pubkey: string): ExchangeMarketSnapshot | undefined;
@@ -226,6 +243,15 @@ export interface PhoenixExchangeCache {
   health(): ExchangeCacheHealth;
   snapshot(): Readonly<ExchangeSnapshotView>;
   spotCollaterals(): readonly CollateralAssetMetadata[];
+  spotCollateralByAssetIndex?: (
+    assetIndex: number
+  ) => CollateralAssetMetadata | undefined;
+  spotOraclePrice?: (assetIndex: number) => SpotOraclePrice | undefined;
+  spotOraclePrices?: () => Readonly<Record<number, SpotOraclePrice>>;
+  applySpotOraclePrices?: (
+    updates: Readonly<Record<number, SpotOraclePrice>>
+  ) => void;
+  applySpotCollateralStats?: (update: SpotCollateralStatsUpdate) => void;
   market(symbol: string): ExchangeMarketSnapshot | undefined;
   marketByAssetId(assetId: number): ExchangeMarketSnapshot | undefined;
   marketByPubkey(pubkey: string): ExchangeMarketSnapshot | undefined;

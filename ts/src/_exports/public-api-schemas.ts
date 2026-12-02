@@ -351,6 +351,19 @@ export {
 } from "../ws/adapters/market-stats-v2/wire";
 
 export {
+  type SpotCollateralParamChange,
+  type SpotCollateralStatsData,
+  type SpotCollateralStatsEvent,
+  type SpotCollateralStatsMsg,
+  type SpotCollateralStatsUpdate,
+  SpotCollateralParamChangeSchema,
+  SpotCollateralStatsDataSchema,
+  SpotCollateralStatsEventSchema,
+  SpotCollateralStatsMsgSchema,
+  SpotCollateralStatsUpdateSchema,
+} from "../ws/adapters/spot-collateral-stats/wire";
+
+export {
   type OrderbookMsg,
   type OrderbookSnapshotUpdate,
   OrderbookMsgSchema,
@@ -451,6 +464,47 @@ export {
   type OrderDetailsResponse,
   OrderDetailsResponseSchema,
 } from "../api/orders/types";
+
+export {
+  type PositionCloseReason,
+  PositionCloseReasonSchema,
+  type PositionEvent,
+  type PositionEventKind,
+  PositionEventKindSchema,
+  PositionEventSchema,
+  type PositionEventsResponse,
+  PositionEventsResponseSchema,
+  type PositionLiquidity,
+  type PositionListAnchor,
+  type PositionListRequest,
+  type PositionListResponse,
+  PositionListResponseSchema,
+  type PositionPageRequest,
+  type PositionSeries,
+  type PositionSeriesPoint,
+  PositionSeriesPointSchema,
+  type PositionSeriesRequest,
+  type PositionSeriesResolution,
+  PositionSeriesResolutionSchema,
+  PositionSeriesSchema,
+  type PositionSide,
+  PositionSideSchema,
+  type PositionStatus,
+  PositionStatusSchema,
+  type PositionSummary,
+  PositionSummarySchema,
+  type PositionTpslKind,
+  PositionTpslKindSchema,
+  type PositionTrade,
+  type PositionTradeAction,
+  PositionTradeActionSchema,
+  PositionTradeSchema,
+  type PositionTradesResponse,
+  PositionTradesResponseSchema,
+  type PositionTradeType,
+  type TradeKey,
+  TradeKeySchema,
+} from "../api/positions/types";
 
 export {
   type FillRecord,

@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "phoenix-rise-accounts",
  "phoenix-rise-api",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-accounts"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "borsh",
  "bs58",
@@ -2506,13 +2506,13 @@ dependencies = [
  "phoenix-rise-math",
  "serde",
  "sha2-const-stable",
- "solana-pubkey 4.2.0",
+ "solana-pubkey 3.0.0",
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "phoenix-rise-api"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2534,7 +2534,7 @@ dependencies = [
  "solana-compute-budget-interface",
  "solana-instruction",
  "solana-keypair",
- "solana-pubkey 4.2.0",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-rpc-client-api",
  "solana-signature",
@@ -2550,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "base64",
  "bytemuck",
@@ -2560,7 +2560,7 @@ dependencies = [
  "phoenix-rise-math",
  "solana-compute-budget-interface",
  "solana-instruction",
- "solana-pubkey 4.2.0",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-rpc-client-api",
  "solana-transaction",
@@ -2571,7 +2571,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-ix"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -2581,13 +2581,13 @@ dependencies = [
  "sha2 0.10.9",
  "sha2-const-stable",
  "solana-instruction",
- "solana-pubkey 4.2.0",
+ "solana-pubkey 3.0.0",
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "phoenix-rise-litesvm-test"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "base64",
  "borsh",
@@ -2601,7 +2601,7 @@ dependencies = [
  "solana-commitment-config",
  "solana-instruction",
  "solana-keypair",
- "solana-pubkey 4.2.0",
+ "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-signature",
  "solana-signer",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-math"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -2620,13 +2620,13 @@ dependencies = [
  "rust_decimal",
  "serde",
  "sha2-const-stable",
- "solana-pubkey 4.2.0",
+ "solana-pubkey 3.0.0",
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "phoenix-rise-types"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "chrono",
  "phoenix-rise-math",

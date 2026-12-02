@@ -12,6 +12,7 @@ import {
   createMarketStatsV2Adapter,
   createNotificationsAdapter,
   createOrderbookAdapter,
+  createSpotCollateralStatsAdapter,
   createTraderStateAdapter,
 } from "./adapters";
 import type { PublicAdapterOptions } from "./adapters/options";
@@ -107,6 +108,7 @@ export interface PhoenixWsClient {
   notifications: ReturnType<typeof createNotificationsAdapter>;
   orderbook: ReturnType<typeof createL2BookAdapter>;
   orderbookSnapshot: ReturnType<typeof createOrderbookAdapter>;
+  spotCollateralStats: ReturnType<typeof createSpotCollateralStatsAdapter>;
   registerSubscription: <TRaw, TUpdate, TParams extends unknown[]>(
     definition: CustomSubscriptionDefinition<TRaw, TUpdate, TParams>
   ) => RegisteredSubscriptionAdapter<TUpdate, TParams>;
@@ -266,6 +268,11 @@ export const createPhoenixWsFacade = ({
     adapterOptions?.orderbookSnapshot,
     strictMode
   );
+  const spotCollateralStats = createSpotCollateralStatsAdapter(
+    scopedWsClient,
+    adapterOptions?.spotCollateralStats,
+    strictMode
+  );
   const traderState = createTraderStateAdapter(
     scopedWsClient,
     adapterOptions?.traderState,
@@ -297,6 +304,7 @@ export const createPhoenixWsFacade = ({
     notifications,
     orderbook,
     orderbookSnapshot,
+    spotCollateralStats,
     registerSubscription: <TRaw, TUpdate, TParams extends unknown[]>(
       definition: CustomSubscriptionDefinition<TRaw, TUpdate, TParams>
     ): RegisteredSubscriptionAdapter<TUpdate, TParams> =>

@@ -11,5 +11,6 @@ export * from "./market-stats";
 export * from "./market-stats-v2";
 export * from "./notifications";
 export * from "./orderbook";
+export * from "./spot-collateral-stats";
 export * from "./trader-state";
 export * from "./_utils";

@@ -1,5 +1,6 @@
 import type { MarketResponse } from "@/api/markets/types";
 import type { CollateralAssetsResponse } from "@/api/collateral/types";
+import type { SpotCollateralStatsUpdate } from "@/ws/adapters/spot-collateral-stats/wire";
 import { PhoenixHttpError } from "@/errors";
 import type { MarketsResponse, MarketSummary } from "@/types";
 import { createMarginCalculator, type MarginCalculator } from "./compute";
@@ -403,6 +404,60 @@ export const spotCollateralParamsFromAssets = (
     ];
   });
 
+const mergeSpotCollateralStats = (
+  collaterals: SpotCollateralParams[],
+  update: SpotCollateralStatsUpdate,
+  oracleSlots: Map<number, bigint>
+): SpotCollateralParams[] => {
+  let changed = false;
+  const byAssetIndex = new Map(
+    update.assets.map((asset) => [asset.assetIndex, asset])
+  );
+  const nextSpotCollaterals = collaterals.map((spot) => {
+    const stats = byAssetIndex.get(spot.assetIndex);
+    if (!stats) {
+      return spot;
+    }
+    let nextOracle = spot.oraclePrice;
+    if (nextOracle && stats.oraclePrice) {
+      const { ticks, tickSize, baseLotDecimals, lastUpdateSlot } =
+        stats.oraclePrice;
+      const currentSlot = oracleSlots.get(spot.assetIndex);
+      if (
+        lastUpdateSlot === undefined ||
+        currentSlot === undefined ||
+        lastUpdateSlot >= currentSlot
+      ) {
+        nextOracle = { ticks, tickSize, baseLotDecimals };
+        if (lastUpdateSlot === undefined) {
+          oracleSlots.delete(spot.assetIndex);
+        } else {
+          oracleSlots.set(spot.assetIndex, lastUpdateSlot);
+        }
+      }
+    }
+    const oracleChanged =
+      nextOracle?.ticks !== spot.oraclePrice?.ticks ||
+      nextOracle?.tickSize !== spot.oraclePrice?.tickSize ||
+      nextOracle?.baseLotDecimals !== spot.oraclePrice?.baseLotDecimals;
+    if (
+      spot.maxGlobalBalance === stats.maxGlobalBalance &&
+      spot.currGlobalBalance === stats.currGlobalBalance &&
+      !oracleChanged
+    ) {
+      return spot;
+    }
+    changed = true;
+    return {
+      ...spot,
+      maxGlobalBalance: stats.maxGlobalBalance,
+      currGlobalBalance: stats.currGlobalBalance,
+      ...(nextOracle ? { oraclePrice: nextOracle } : {}),
+    };
+  });
+  return changed ? nextSpotCollaterals : collaterals;
+};
+
 const symbolsByAssetId = (
   markets: readonly MarketSummary[]
 ): Map<number, string> =>
@@ -435,6 +490,9 @@ export class MarginMarketParamsStore<
   private lastMarkPrices: Record<string, number | string | null> = {};
   private lastIndexPrices: Record<string, number | string | null> = {};
   private lastSpotCollaterals: SpotCollateralParams[] = [];
+  private spotCollateralRegistrySlot?: bigint;
+  private spotCollateralOracleSlots = new Map<number, bigint>();
+  private lastSpotCollateralStats?: SpotCollateralStatsUpdate;
   private listeners = new Set<(snapshot: MarginMarketParamsSnapshot) => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -533,12 +591,47 @@ export class MarginMarketParamsStore<
   /**
    * Replace the spot collateral registry, e.g. from an exchange
    * `spotCollaterals` update. Oracle-priced assets carry their price here.
+   *
+   * Cached `spotCollateralStats` are replayed only when the incoming response
+   * carries an explicit `slot` at or before the cached stats slot; slotless
+   * responses keep their config and balances. Standalone quotes with a known
+   * update slot are compared separately.
    */
   updateSpotCollaterals(spotCollaterals: CollateralAssetsResponse): void {
-    this.lastSpotCollaterals = spotCollateralParamsFromAssets(
-      spotCollaterals,
-      symbolsByAssetId(this.requireMarkets())
+    if (
+      this.applySpotCollateralRegistry(spotCollaterals, this.requireMarkets())
+    ) {
+      this.rebuildSnapshot(this.lastMarkPrices, this.lastIndexPrices);
+    }
+  }
+
+  /**
+   * Apply live balances and standalone oracle prices from a
+   * `spotCollateralStats` WebSocket batch.
+   */
+  updateSpotCollateralStats(update: SpotCollateralStatsUpdate): void {
+    this.requireMarkets();
+    const previous = this.lastSpotCollateralStats;
+    if (
+      (this.spotCollateralRegistrySlot !== undefined &&
+        update.slot < this.spotCollateralRegistrySlot) ||
+      (previous &&
+        (update.slot < previous.slot ||
+          (update.slot === previous.slot &&
+            update.slotIndex <= previous.slotIndex)))
+    ) {
+      return;
+    }
+    this.lastSpotCollateralStats = update;
+    const next = mergeSpotCollateralStats(
+      this.lastSpotCollaterals,
+      update,
+      this.spotCollateralOracleSlots
     );
+    if (next === this.lastSpotCollaterals) {
+      return;
+    }
+    this.lastSpotCollaterals = next;
     this.rebuildSnapshot(this.lastMarkPrices, this.lastIndexPrices);
   }
 
@@ -557,6 +650,60 @@ export class MarginMarketParamsStore<
     }
     clearInterval(this.timer);
     this.timer = null;
+  }
+
+  private applySpotCollateralRegistry(
+    response: CollateralAssetsResponse,
+    markets: MarketSummary[]
+  ): boolean {
+    if (
+      response.slot !== undefined &&
+      this.spotCollateralRegistrySlot !== undefined &&
+      response.slot < this.spotCollateralRegistrySlot
+    ) {
+      return false;
+    }
+    const collaterals = spotCollateralParamsFromAssets(
+      response,
+      symbolsByAssetId(markets)
+    );
+    const registryOracleSlots = new Map(
+      response.assets.map((asset) => [
+        asset.assetIndex,
+        asset.spot?.oraclePrice?.lastUpdateSlot,
+      ])
+    );
+    const oracleSlots = new Map<number, bigint>();
+    for (const collateral of collaterals) {
+      const { assetIndex, oraclePrice } = collateral;
+      const incomingSlot = registryOracleSlots.get(assetIndex);
+      if (!oraclePrice || incomingSlot === undefined) {
+        continue;
+      }
+      const currentSlot = this.spotCollateralOracleSlots.get(assetIndex);
+      if (currentSlot !== undefined && incomingSlot < currentSlot) {
+        const previous = this.lastSpotCollaterals.find(
+          (spot) => spot.assetIndex === assetIndex
+        )?.oraclePrice;
+        if (previous) {
+          collateral.oraclePrice = previous;
+          oracleSlots.set(assetIndex, currentSlot);
+          continue;
+        }
+      }
+      oracleSlots.set(assetIndex, incomingSlot);
+    }
+    const stats = this.lastSpotCollateralStats;
+    // The registry has no slot index. On equal slots, keep the stream values,
+    // but never replay cached stats over a slotless update.
+    this.lastSpotCollaterals =
+      stats && response.slot !== undefined && stats.slot >= response.slot
+        ? mergeSpotCollateralStats(collaterals, stats, oracleSlots)
+        : collaterals;
+    this.spotCollateralOracleSlots = oracleSlots;
+    this.spotCollateralRegistrySlot =
+      response.slot ?? this.spotCollateralRegistrySlot;
+    return true;
   }
 
   private requireMarkets(): MarketSummary[] {
@@ -619,28 +766,26 @@ export class MarginMarketParamsStore<
         // Servers that predate /v1/collateral/assets (404) have no spot
         // collateral to value. Any other failure fails the refresh, keeping
         // the previous snapshot, rather than silently valuing spot at zero.
-        collateralClient?.getAssets().catch((error: unknown) => {
-          if (error instanceof PhoenixHttpError && error.status === 404) {
-            return { assets: [] };
-          }
-          throw error;
-        }) ?? Promise.resolve<CollateralAssetsResponse>({ assets: [] }),
+        collateralClient
+          ?.getAssets()
+          .catch((error: unknown): CollateralAssetsResponse => {
+            if (error instanceof PhoenixHttpError && error.status === 404) {
+              return { assets: [] };
+            }
+            throw error;
+          }) ?? Promise.resolve<CollateralAssetsResponse>({ assets: [] }),
       ]);
 
-    const nextSpotCollaterals = spotCollateralParamsFromAssets(
-      spotCollaterals,
-      symbolsByAssetId(markets)
-    );
     const nextMarkPrices = pricesForMarkets(markets, markPricesBySymbol);
     const nextIndexPrices = pricesForMarkets(markets, indexPricesBySymbol);
     const paramsBySymbol = buildMarketParamsBySymbol(markets, nextMarkPrices, {
       missingPriceBehavior: this.missingPriceBehavior,
       indexPricesBySymbol: nextIndexPrices,
     });
+    this.applySpotCollateralRegistry(spotCollaterals, markets);
     this.lastMarkets = markets;
     this.lastMarkPrices = nextMarkPrices;
     this.lastIndexPrices = nextIndexPrices;
-    this.lastSpotCollaterals = nextSpotCollaterals;
     return this.updateSnapshot(
       paramsBySymbol,
       this.lastSpotCollaterals,

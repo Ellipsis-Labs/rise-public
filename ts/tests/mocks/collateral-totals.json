@@ -13,7 +13,8 @@
       "withdrawn": {
         "amount": 1000000000,
         "value": 150
-      }
+      },
+      "unpricedEvents": 0
     }
   ]
 }

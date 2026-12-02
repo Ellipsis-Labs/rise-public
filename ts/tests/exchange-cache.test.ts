@@ -1319,4 +1319,56 @@ describe("exchange cache", () => {
 
     cache.close();
   });
+
+  it("preserves newer spot oracle quotes across unrelated market deltas and older registry snapshots", () => {
+    const store = createPhoenixExchangeCacheStore();
+    const baseSnapshot = buildSnapshot(10n, 0);
+    store.applySnapshotMessage(buildSnapshotMsg(10n, baseSnapshot));
+
+    store.applySpotCollateralStats?.({
+      slot: 14n,
+      slotIndex: 0,
+      assets: [
+        {
+          assetIndex: 0xffff_0000,
+          symbol: "SOL",
+          decimals: 9,
+          maxGlobalBalance: 10_000_000_000n,
+          currGlobalBalance: 500_000_000n,
+          remainingGlobalBalance: 9_500_000_000n,
+          oraclePrice: {
+            ticks: 19_000n,
+            tickSize: 10_000n,
+            baseLotDecimals: 0,
+            lastUpdateSlot: 14n,
+          },
+        },
+      ],
+    });
+    expect(store.spotOraclePrice?.(0xffff_0000)?.ticks).toBe(19_000n);
+    expect(
+      store
+        .snapshot()
+        .spotCollaterals?.find((a) => a.assetIndex === 0xffff_0000)?.spot
+        ?.oraclePrice?.ticks
+    ).toBe(19_000n);
+
+    // Unrelated market delta must not rewind the cached quote.
+    store.applyDelta(buildOpenInterestCapDelta(11n, 15n, 0, 8_000n));
+    expect(store.spotOraclePrice?.(0xffff_0000)?.ticks).toBe(19_000n);
+
+    // Older registry snapshot (slot 13) must not overwrite slot 14.
+    const olderRegistry = buildSnapshot(16n, 0);
+    if (olderRegistry.spotCollaterals?.[0]?.spot) {
+      olderRegistry.spotCollaterals[0].spot.oraclePrice = {
+        ticks: 18_000n,
+        tickSize: 10_000n,
+        baseLotDecimals: 0,
+        lastUpdateSlot: 13n,
+      };
+    }
+    store.applySnapshot(olderRegistry, "http");
+    expect(store.spotOraclePrice?.(0xffff_0000)?.ticks).toBe(19_000n);
+    expect(store.spotOraclePrice?.(0xffff_0000)?.lastUpdateSlot).toBe(14n);
+  });
 });

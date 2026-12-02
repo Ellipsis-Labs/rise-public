@@ -3,6 +3,34 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.12.0 - 2026-12-01
+
+Source Phoenix commit: `850c3e149b98461d5d2a7acf9aabd7801874bd94`
+
+### Summary
+
+- Added position history HTTP APIs: `client.api.positions()` (`V1PositionsClient`) exposes `getUserPositions`, `getUserPosition`, `getPosition`, `getUserPositionEvents`, `getUserPositionTrades` and `getUserPositionSeries`. The request, response and schema types are exported (`PositionSummary`, `PositionEvent`, `PositionTrade`, `PositionSeries`, `TradeKey` and others). The routes are public and need no auth.
+- Added a `spotCollateralStats` WebSocket subscription. It provides `createSpotCollateralStatsAdapter`, `PhoenixWsClient.spotCollateralStats` and the `SpotCollateralStats*` wire types and schemas. It also adds the helpers `spotOraclePriceToUsd`, `spotNativeAmountToUi` and `spotCollateralStatsBalancesToUi`.
+- The exchange cache and metadata now index spot collateral by asset index and track spot oracle prices. New APIs are `spotCollateralByAssetIndex`, `spotOraclePrice`, `spotOraclePrices`, `applySpotOraclePrices` and `applySpotCollateralStats`, plus the matching `selectSpotCollateralByAssetIndex`, `selectSpotOraclePrice` and `selectSpotOraclePrices` selectors. Older oracle quotes no longer overwrite newer ones when snapshots or deltas arrive.
+- Added optional fields to the collateral API:
+  - `SpotOraclePrice`: `lastUpdateSlot`, `lastUpdateTimestamp`, `staleThresholdSlots` and `hardStaleMultiplier`.
+  - `SpotAssetConfig`: `perpMarketSymbol`.
+  - `CollateralAssetsResponse`: `slot`.
+  - `CollateralAssetTotals`: `unpricedEvents`.
+- `MarginMarketParamsStore` gained `updateSpotCollateralStats()` and now orders spot collateral registry, balance and oracle updates by slot.
+
+### Breaking Changes
+
+- `PhoenixWsClient` now has a required `spotCollateralStats` property. Custom implementations or hand-written mocks of this interface will fail to compile until they add it.
+- `MarginMarketParamsStore.updateSpotCollaterals()` and `refresh()` now ignore a registry response whose `slot` is older than the last applied one. A slotless response no longer replays cached `spotCollateralStats` over its balances and oracle prices. Code that relied on every registry update replacing the spot collateral state may see different values.
+
+### Consumer Notes
+
+- Position enum fields that this SDK version does not recognize decode as `"unknown"` instead of failing the whole response. This covers status, side, close reason, event kind, trade action, trade type, liquidity, trigger kind and series resolution. Amounts are decimal strings: sizes in base units, prices and PnL in USD.
+- In `getUserPositions`, `request.at` (a `PositionListAnchor`) starts the list at the position a given trade belongs to. It is mutually exclusive with `cursor`.
+- `spotCollateralStats` WebSocket events and param changes with unknown `kind` or `field` values are passed through rather than rejected, including in strict mode.
+- The new exchange-cache members are optional on the `PhoenixExchangeCache` and `PhoenixExchangeCacheStore` interfaces. Existing custom implementations keep compiling, and the built-in cache and metadata classes provide them.
+
 ## v0.11.1 - 2026-12-01
 
 Source Phoenix commit: `11f361a52c2163e5e204ced682aefdadd97b3274`

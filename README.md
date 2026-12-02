@@ -568,3 +568,27 @@ breakdown, and optional sponsorship attestation. It does not sign or submit.
 the trader PDA. Preserve the returned message when using its sponsorship
 attestation. A nonzero `traderSubaccountIndex` requires an API deployment that
 supports the selector; older deployments may ignore it and target cross margin.
+
+## Position history HTTP APIs
+
+Both SDKs expose a trader's positions, each position's events and trades, and
+the position sampled over its life through `positions()`
+(`client.api.positions()` in TypeScript). These routes are public and need no
+auth.
+
+| Operation                 | TypeScript                                          | Rust                                                      |
+| ------------------------- | --------------------------------------------------- | --------------------------------------------------------- |
+| List a trader's positions | `getUserPositions(user, request)`                   | `get_user_positions(&user, &params)`                      |
+| One position              | `getUserPosition(user, positionId, traderPdaIndex)` | `get_user_position(&user, position_id, trader_pda_index)` |
+| One position by id alone  | `getPosition(positionId)`                           | `get_position(position_id)`                               |
+| Position events           | `getUserPositionEvents(user, positionId, request)`  | `get_user_position_events(&user, position_id, &params)`   |
+| Position trades           | `getUserPositionTrades(user, positionId, request)`  | `get_user_position_trades(&user, position_id, &params)`   |
+| Position series           | `getUserPositionSeries(user, positionId, request)`  | `get_user_position_series(&user, position_id, &params)`   |
+
+Lists page with `limit` and `nextCursor`. A position list can instead start at
+the position a given trade belongs to (`at` in TypeScript,
+`starting_at_trade` in Rust). Amounts are decimal strings: sizes in base units,
+prices and PnL in USD. Status, side, close reason, event kind, trade action,
+trade type, liquidity role, trigger kind and series resolution values this SDK
+version does not recognize decode as `"unknown"` in TypeScript and `Unknown` in
+Rust. Rust types live in `phoenix_rise::types::position_history`.

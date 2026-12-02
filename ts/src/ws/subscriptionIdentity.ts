@@ -29,6 +29,7 @@ const SERVER_SUBSCRIPTION_FIELDS: Readonly<Record<string, readonly string[]>> =
     exchangeStatus: [],
     marketStats: ["symbol"],
     marketStatsV2: ["symbols"],
+    spotCollateralStats: [],
     traderState: ["authority", "traderPdaIndex"],
     activeTraderState: ["encoding"],
     traderVolume: ["authority", "traderPdaIndex"],

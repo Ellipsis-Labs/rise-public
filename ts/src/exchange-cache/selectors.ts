@@ -1,5 +1,9 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type {
+  CollateralAssetMetadata,
+  SpotOraclePrice,
+} from "@/api/collateral/types";
+import type {
   ExchangeMarketSnapshot,
   MarketPublicMetadata,
 } from "@/api/exchange/types";
@@ -247,3 +251,20 @@ export const createPhoenixExchangeMarketSelection = (
 
   return selection;
 };
+
+const EMPTY_SPOT_ORACLE_PRICES: Readonly<Record<number, SpotOraclePrice>> = {};
+
+export const selectSpotCollateralByAssetIndex =
+  (assetIndex: number) =>
+  (state: PhoenixExchangeStoreState): CollateralAssetMetadata | undefined =>
+    state.spotCollateralsByAssetIndex?.[assetIndex];
+
+export const selectSpotOraclePrice =
+  (assetIndex: number) =>
+  (state: PhoenixExchangeStoreState): SpotOraclePrice | undefined =>
+    state.spotOraclePricesByAssetIndex?.[assetIndex];
+
+export const selectSpotOraclePrices = (
+  state: PhoenixExchangeStoreState
+): Readonly<Record<number, SpotOraclePrice>> =>
+  state.spotOraclePricesByAssetIndex ?? EMPTY_SPOT_ORACLE_PRICES;
