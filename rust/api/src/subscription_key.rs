@@ -38,6 +38,7 @@ pub enum SubscriptionKey {
     MarketStatsV2 {
         symbols: Option<Vec<String>>,
     },
+    SpotCollateralStats,
     Trades {
         symbol: String,
     },
@@ -111,6 +112,7 @@ impl SubscriptionKey {
             SubscriptionRequest::MarketStatsV2(request) => {
                 Self::market_stats_v2(request.symbols.clone())
             }
+            SubscriptionRequest::SpotCollateralStats => Self::spot_collateral_stats(),
             SubscriptionRequest::Trades(request) => Self::trades(request.symbol.clone()),
             SubscriptionRequest::Candles(request) => {
                 Self::candles(request.symbol.clone(), request.timeframe)
@@ -248,6 +250,10 @@ impl SubscriptionKey {
 
     pub fn exchange() -> Self {
         Self::Exchange
+    }
+
+    pub fn spot_collateral_stats() -> Self {
+        Self::SpotCollateralStats
     }
 }
 

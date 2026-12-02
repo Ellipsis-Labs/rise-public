@@ -38,6 +38,8 @@ pub mod next_market_calendar_transition;
 #[cfg(feature = "serde")]
 pub mod order_history_v2;
 #[cfg(feature = "serde")]
+pub mod position_history;
+#[cfg(feature = "serde")]
 pub mod price;
 #[cfg(feature = "serde")]
 pub mod service_accounts;
@@ -127,6 +129,13 @@ pub mod prelude {
         OrderHistoryV2QueryParams, OrderHistoryV2Response, OrganizedOrderHistoryV2Data,
         OrganizedOrderHistoryV2Response, PlacedOrder, TwapParentOrderHistoryItem,
     };
+    pub use super::position_history::{
+        PositionCloseReason, PositionEvent, PositionEventKind, PositionEventsResponse,
+        PositionLiquidity, PositionListQueryParams, PositionListResponse, PositionPageQueryParams,
+        PositionSeries, PositionSeriesPoint, PositionSeriesQueryParams, PositionSeriesResolution,
+        PositionSide, PositionStatus, PositionSummary, PositionTpslKind, PositionTrade,
+        PositionTradeAction, PositionTradeType, PositionTradesResponse, TradeKey,
+    };
     pub use super::price::{PriceHistoryQuery, PriceHistoryResponse, PricePoint};
     pub use super::service_accounts::{
         CreateServiceAccountRequest, CreateServiceKeyRequest, ServiceAccountDto,
@@ -172,7 +181,9 @@ pub mod prelude {
         L2OrderbookSubscriptionRequest, MarkPriceSubscriptionRequest, MarkPriceUpdate,
         MarketStatsV2Data, MarketStatsV2SubscriptionRequest, MarketStatsV2Update,
         MarketSubscriptionRequest, OrderbookSubscriptionRequest, ServerMessage,
-        SubscriptionRequest, SubscriptionStatusMessage, TraderStateSubscriptionRequest,
+        SpotCollateralParamChange, SpotCollateralStatsData, SpotCollateralStatsEvent,
+        SpotCollateralStatsUpdate, SubscriptionRequest, SubscriptionStatusMessage,
+        TraderStateSubscriptionRequest,
     };
     // Deprecated wire types stay importable from the prelude until they are
     // removed; re-exporting them is intentional.

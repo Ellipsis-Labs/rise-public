@@ -3,6 +3,31 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.15.0 - 2026-12-02
+
+Source Phoenix commit: `850c3e149b98461d5d2a7acf9aabd7801874bd94`
+
+### Summary
+
+- Adds position-history support: a new `positions()` HTTP client (`get_user_positions`, `get_user_position`, `get_position`, `get_user_position_events`, `get_user_position_trades`, `get_user_position_series`) and a `types::position_history` module with typed query params, responses, and forward-compatible enums that fall back to `Unknown` for unrecognized server values.
+- Adds a `spotCollateralStats` WebSocket channel. It includes `PhoenixWSClient::subscribe_to_spot_collateral_stats`, a `PhoenixClientEvent::SpotCollateralStatsUpdate` event, and new wire types for balances, remaining global caps, standalone oracle prices, and parameter-change events. Trader-margin subscriptions now subscribe to this channel automatically.
+- Spot collateral margin metadata and the exchange cache now track live balances and standalone oracle prices. Stale updates are ignored by slot and slot index, and newer oracle quotes survive older registry snapshots. New cache accessors: `spot_collateral_by_asset_index`, `spot_oracle_price`, `spot_oracle_prices`, `apply_spot_oracle_prices`, and `apply_spot_collateral_stats`.
+- Extends existing wire types with optional fields: oracle freshness metadata on `SpotOraclePriceView` (`last_update_slot`, `last_update_timestamp`, `stale_threshold_slots`, `hard_stale_multiplier`) plus `price_usd()`; `perp_market_symbol` on `SpotAssetConfig` (used as a fallback to resolve perp pricing symbols); `slot` on `CollateralAssetsResponse`; and `unpriced_events` on `CollateralAssetTotals`.
+- All Rise crates move to the shared `0.15.0` release (`api`, `sdk`, `types`, and the rest of the workspace).
+
+### Breaking Changes
+
+- `SubscriptionRequest::SpotCollateralStats`, `ServerMessage::SpotCollateralStats`, `SubscriptionKey::SpotCollateralStats`, and `PhoenixClientEvent::SpotCollateralStatsUpdate` are new variants on public enums that are not marked `#[non_exhaustive]`. Exhaustive `match` statements over them will no longer compile.
+- `SpotOraclePriceView`, `SpotAssetConfig`, `CollateralAssetsResponse`, and `CollateralAssetTotals` gain public fields. Code that builds them with struct literals must supply the new fields (`..Default` is not available), and exhaustive destructuring patterns must add `..`.
+- Behavior change: `PhoenixClient` trader-margin subscriptions now also depend on and subscribe to `spotCollateralStats`. Servers or environments that don't support the channel may be affected.
+
+### Consumer Notes
+
+- New position-history enums are `#[non_exhaustive]`, so match them with a wildcard arm. Unrecognized server values deserialize to `Unknown`, so future server additions won't fail deserialization.
+- Position IDs are percent-encoded as a single path segment, so malformed IDs can't alter the request path.
+- `SpotCollateralParamChange::Other` and `SpotCollateralStatsEvent::Other` absorb unknown future variants. Handle them explicitly.
+- Oracle price helpers such as `price_usd()` and `oracle_price_usd()` return `f64` and are intended for display, not margin math.
+
 ## v0.14.0 - 2026-12-01
 
 Source Phoenix commit: `11f361a52c2163e5e204ced682aefdadd97b3274`

@@ -95,7 +95,7 @@ pub use phoenix_rise_types::exchange::{ExchangeKeysView, ExchangeMarketConfig, E
 pub use routes::{
     ActivateReferralTxRequest, ActivateReferralTxResponse, ApiAccountMeta, ApiInstructionResponse,
     BuildRegisterIxsRequest, BuildRegisterIxsResponse, CandlesClient, CollateralClient,
-    ExchangeClient, FundingClient, InviteClient, MarketsClient, OrdersClient,
+    ExchangeClient, FundingClient, InviteClient, MarketsClient, OrdersClient, PositionsClient,
     ReferralActivationPermissionResponse, ReferralActivationTraderStatus,
     ReferralActivationTraderStatusError, SendRegisterIxsRequest, SendRegisterIxsResponse,
     TradersClient, TradesClient, fetch_referral_activation_trader_status,

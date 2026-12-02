@@ -17,9 +17,9 @@ use phoenix_rise_types::prelude::{
     FillsMessage, FillsSubscriptionRequest, FundingRateMessage, FundingRateSubscriptionRequest,
     L2BookMessage, L2BookUpdate, L2OrderbookSubscriptionRequest, MarkPriceSubscriptionRequest,
     MarkPriceUpdate, MarketStatsUpdate, MarketStatsV2SubscriptionRequest, MarketStatsV2Update,
-    OrderbookSubscriptionRequest, ServerMessage, SubscriptionRequest, SubscriptionStatusMessage,
-    Timeframe, TraderStateServerMessage, TraderStateSubscriptionRequest, TradesMessage,
-    TradesSubscriptionRequest,
+    OrderbookSubscriptionRequest, ServerMessage, SpotCollateralStatsUpdate, SubscriptionRequest,
+    SubscriptionStatusMessage, Timeframe, TraderStateServerMessage, TraderStateSubscriptionRequest,
+    TradesMessage, TradesSubscriptionRequest,
 };
 use solana_pubkey::Pubkey;
 use tokio::sync::mpsc;
@@ -260,6 +260,7 @@ enum Subscriber {
     TraderState(mpsc::UnboundedSender<TraderStateServerMessage>),
     MarketStats(mpsc::UnboundedSender<MarketStatsUpdate>),
     MarketStatsV2(mpsc::UnboundedSender<MarketStatsV2Update>),
+    SpotCollateralStats(mpsc::UnboundedSender<SpotCollateralStatsUpdate>),
     Trades(mpsc::UnboundedSender<TradesMessage>),
     Candles(mpsc::UnboundedSender<CandleData>),
     Exchange(mpsc::UnboundedSender<ExchangeMessage>),
@@ -1032,6 +1033,41 @@ impl PhoenixWSClient {
         PhoenixWsError,
     > {
         self.subscribe_to_market_stats_v2_channel(symbols, Subscriber::MarketStatsV2)
+    }
+
+    /// Subscribe to batched spot collateral stats (balances, remaining global
+    /// caps, standalone oracle prices, and optional parameter-change events).
+    /// Drop the handle to unsubscribe.
+    pub fn subscribe_to_spot_collateral_stats(
+        &self,
+    ) -> Result<
+        (
+            mpsc::UnboundedReceiver<SpotCollateralStatsUpdate>,
+            SubscriptionHandle,
+        ),
+        PhoenixWsError,
+    > {
+        let subscriber_id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let sub_key = SubscriptionKey::spot_collateral_stats();
+        let request = SubscriptionRequest::SpotCollateralStats;
+
+        self.control_tx
+            .send(ControlMessage::Subscribe {
+                key: sub_key.clone(),
+                request,
+                subscriber: Subscriber::SpotCollateralStats(tx),
+                subscriber_id,
+            })
+            .map_err(|_| PhoenixWsError::SubscriptionClosed)?;
+
+        let handle = SubscriptionHandle {
+            control_tx: self.control_tx.clone(),
+            key: sub_key,
+            subscriber_id,
+        };
+
+        Ok((rx, handle))
     }
 
     /// Resolve a display name from exchange metadata before subscribing to
@@ -1972,6 +2008,14 @@ impl PhoenixWSClient {
                         .is_some_and(|update| tx.send(update.clone()).is_err()),
                     _ => false,
                 });
+            }
+            ServerMessage::SpotCollateralStats(msg) => {
+                let key = SubscriptionKey::spot_collateral_stats();
+                Self::broadcast_to_subscribers(
+                    subscribers,
+                    &key,
+                    |sub: &Subscriber| matches!(sub, Subscriber::SpotCollateralStats(tx) if tx.send(msg.clone()).is_err()),
+                );
             }
             ServerMessage::Trades(msg) => {
                 let key = SubscriptionKey::trades(msg.symbol.clone());

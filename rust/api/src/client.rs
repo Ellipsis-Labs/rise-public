@@ -657,6 +657,7 @@ impl PhoenixClient {
             } => {
                 dependencies.insert(SubscriptionKey::trader(authority, *trader_pda_index));
                 dependencies.insert(SubscriptionKey::exchange());
+                dependencies.insert(SubscriptionKey::spot_collateral_stats());
 
                 if market_symbols.is_empty() {
                     for symbol in metadata.exchange().markets.keys() {
@@ -848,6 +849,16 @@ impl PhoenixClient {
                         .boxed(),
                 );
             }
+            SubscriptionKey::SpotCollateralStats => {
+                let (rx, handle) = ws_client.subscribe_to_spot_collateral_stats()?;
+                ws_handles.insert(key.clone(), handle);
+                ws_streams.insert(
+                    key.clone(),
+                    UnboundedReceiverStream::new(rx)
+                        .map(ServerMessage::SpotCollateralStats)
+                        .boxed(),
+                );
+            }
             SubscriptionKey::Trades { symbol } => {
                 let (rx, handle) = ws_client.subscribe_to_trades(symbol.clone())?;
                 ws_handles.insert(key.clone(), handle);
@@ -944,6 +955,25 @@ impl PhoenixClient {
                     logical_subscriptions,
                     subscribers_by_key,
                 ));
+            }
+            ServerMessage::SpotCollateralStats(update) => {
+                let changed = runtime_state.metadata.apply_spot_collateral_stats(&update);
+                stale.extend(Self::dispatch_raw_event(
+                    key,
+                    PhoenixClientEvent::SpotCollateralStatsUpdate { update },
+                    logical_subscriptions,
+                    subscribers_by_key,
+                ));
+                if changed {
+                    stale.extend(Self::dispatch_margin_events(
+                        key,
+                        MarginTrigger::SpotCollateralsUpdated,
+                        None,
+                        runtime_state,
+                        logical_subscriptions,
+                        subscribers_by_key,
+                    ));
+                }
             }
             ServerMessage::MarkPrice(update) => {
                 stale.extend(Self::dispatch_raw_event(

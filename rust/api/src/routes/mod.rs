@@ -5,6 +5,7 @@ mod funding;
 mod invite;
 mod markets;
 mod orders;
+mod positions;
 mod traders;
 mod trades;
 
@@ -23,5 +24,6 @@ pub use invite::{
 };
 pub use markets::MarketsClient;
 pub use orders::OrdersClient;
+pub use positions::PositionsClient;
 pub use traders::TradersClient;
 pub use trades::TradesClient;
