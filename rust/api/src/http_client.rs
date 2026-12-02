@@ -43,7 +43,7 @@ use crate::env::PhoenixEnv;
 use crate::http_error::PhoenixHttpError;
 use crate::routes::{
     CandlesClient, CollateralClient, ExchangeClient, FundingClient, InviteClient, MarketsClient,
-    OrdersClient, TradersClient, TradesClient,
+    OrdersClient, PositionsClient, TradersClient, TradesClient,
 };
 use crate::trader_key::TraderKey;
 use crate::transport::{PhoenixApiClient, PhoenixApiError};
@@ -898,6 +898,11 @@ impl PhoenixHttpClient {
     /// Access order history and server-assisted order instruction routes.
     pub fn orders(&self) -> OrdersClient<'_> {
         OrdersClient { http: &self.inner }
+    }
+
+    /// Access position-history REST routes.
+    pub fn positions(&self) -> PositionsClient<'_> {
+        PositionsClient { http: &self.inner }
     }
 
     /// Access trade-history REST routes.

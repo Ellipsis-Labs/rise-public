@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 use phoenix_rise_math::{
     BaseLots, BasisPoints, Constant, LeverageTier, LeverageTiers, MarketCalculator,
     PerpAssetMetadata, PerpMetadataProvider, QuoteLotsPerBaseLotPerTick, SpotCollateralParams,
-    Ticks,
+    SpotCollateralPricing, SpotPrice, Ticks,
 };
 
 use crate::types::prelude::{
-    CollateralAssetsResponse, ExchangeDeltaOp, ExchangeKeysView, ExchangeLeverageTier,
-    ExchangeMarketConfig, ExchangeMessage, ExchangeView, MarketStatsUpdate,
+    CollateralAssetMetadata, CollateralAssetsResponse, ExchangeDeltaOp, ExchangeKeysView,
+    ExchangeLeverageTier, ExchangeMarketConfig, ExchangeMessage, ExchangeView, MarketStatsUpdate,
+    SpotCollateralStatsUpdate,
 };
 
 /// Consolidated exchange metadata for Phoenix SDK.
@@ -22,6 +23,9 @@ pub struct PhoenixMetadata {
     index_prices: HashMap<String, Ticks>,
     isolated_only_markets: HashSet<String>,
     spot_collateral_params: Vec<SpotCollateralParams>,
+    spot_collateral_registry_position: Option<(u64, u32)>,
+    spot_collateral_oracle_slots: HashMap<u32, u64>,
+    last_spot_collateral_stats: Option<SpotCollateralStatsUpdate>,
 }
 
 impl PhoenixMetadata {
@@ -47,6 +51,9 @@ impl PhoenixMetadata {
             index_prices: HashMap::new(),
             isolated_only_markets,
             spot_collateral_params: Vec::new(),
+            spot_collateral_registry_position: None,
+            spot_collateral_oracle_slots: HashMap::new(),
+            last_spot_collateral_stats: None,
         }
     }
 
@@ -54,20 +61,70 @@ impl PhoenixMetadata {
         &mut self,
         response: CollateralAssetsResponse,
     ) -> Result<bool, String> {
+        // REST gives a slot without an index. The stream wins ties in that
+        // slot.
+        self.apply_spot_collateral_registry(
+            response.assets,
+            response.slot.map(|slot| (slot.into_inner(), 0)),
+        )
+    }
+
+    fn apply_spot_collateral_registry(
+        &mut self,
+        assets: Vec<CollateralAssetMetadata>,
+        position: Option<(u64, u32)>,
+    ) -> Result<bool, String> {
+        if let (Some(incoming), Some(current)) = (position, self.spot_collateral_registry_position)
+            && incoming < current
+        {
+            return Ok(false);
+        }
         let mut params = Vec::new();
-        for asset in &response.assets {
+        let mut oracle_slots = HashMap::new();
+        for asset in &assets {
             // The DTO owns the canonical conversion; this crate only supplies
             // the perp-index → symbol join from its market map.
-            if let Some(entry) = asset.margin_params(|perp_asset_index| {
+            if let Some(mut entry) = asset.margin_params(|perp_asset_index| {
                 self.exchange
                     .markets
                     .values()
                     .find(|market| market.asset_id == perp_asset_index)
                     .map(|market| market.symbol.clone())
             })? {
+                if let SpotCollateralPricing::Oracle(price) = &mut entry.pricing
+                    && let Some(incoming_slot) = asset
+                        .spot
+                        .as_ref()
+                        .and_then(|spot| spot.oracle_price.as_ref())
+                        .and_then(|oracle| oracle.last_update_slot)
+                        .map(|slot| slot.into_inner())
+                {
+                    let mut slot = incoming_slot;
+                    if let Some(&current_slot) =
+                        self.spot_collateral_oracle_slots.get(&entry.asset_index)
+                        && incoming_slot < current_slot
+                        && let Some(SpotCollateralPricing::Oracle(previous)) = self
+                            .spot_collateral_params
+                            .iter()
+                            .find(|params| params.asset_index == entry.asset_index)
+                            .map(|params| &params.pricing)
+                    {
+                        *price = *previous;
+                        slot = current_slot;
+                    }
+                    oracle_slots.insert(entry.asset_index, slot);
+                }
                 params.push(entry);
             }
         }
+        if let Some(stats) = &self.last_spot_collateral_stats
+            && position.is_some_and(|position| (stats.slot, stats.slot_index) >= position)
+        {
+            Self::merge_spot_collateral_stats(&mut params, stats, &mut oracle_slots);
+        }
+        self.spot_collateral_oracle_slots = oracle_slots;
+        self.spot_collateral_registry_position =
+            position.or(self.spot_collateral_registry_position);
         let changed = self.spot_collateral_params != params;
         self.spot_collateral_params = params;
         Ok(changed)
@@ -77,23 +134,112 @@ impl PhoenixMetadata {
         &mut self,
         message: ExchangeMessage,
     ) -> Result<bool, String> {
-        let assets = match message {
+        match message {
             ExchangeMessage::Snapshot(snapshot) => {
                 // Older websocket servers omit this field and deserialize it
                 // as empty; keep the HTTP bootstrap metadata in that case.
-                (!snapshot.spot_collaterals.is_empty()).then_some(snapshot.spot_collaterals)
+                if snapshot.spot_collaterals.is_empty() {
+                    return Ok(false);
+                }
+                self.apply_spot_collateral_registry(
+                    snapshot.spot_collaterals,
+                    Some((snapshot.slot, snapshot.slot_index)),
+                )
             }
-            ExchangeMessage::Delta(delta) => delta.ops.into_iter().rev().find_map(|op| match op {
-                ExchangeDeltaOp::SpotCollateralsUpdated { assets } => Some(assets),
-                _ => None,
-            }),
-            ExchangeMessage::EncodedSnapshot(_) => None,
-        };
-
-        match assets {
-            Some(assets) => self.apply_spot_collaterals(CollateralAssetsResponse { assets }),
-            None => Ok(false),
+            ExchangeMessage::Delta(delta) => {
+                let assets = delta.ops.into_iter().rev().find_map(|op| match op {
+                    ExchangeDeltaOp::SpotCollateralsUpdated { assets } => Some(assets),
+                    _ => None,
+                });
+                match assets {
+                    Some(assets) => self.apply_spot_collateral_registry(
+                        assets,
+                        Some((delta.slot, delta.slot_index)),
+                    ),
+                    None => Ok(false),
+                }
+            }
+            ExchangeMessage::EncodedSnapshot(_) => Ok(false),
         }
+    }
+
+    /// Apply live balances and standalone oracle prices from a
+    /// `spotCollateralStats` batch. Returns `true` if any tracked spot
+    /// collateral parameter changed.
+    pub fn apply_spot_collateral_stats(&mut self, update: &SpotCollateralStatsUpdate) -> bool {
+        let position = (update.slot, update.slot_index);
+        if self
+            .spot_collateral_registry_position
+            .is_some_and(|registry_position| position < registry_position)
+            || self
+                .last_spot_collateral_stats
+                .as_ref()
+                .is_some_and(|previous| position <= (previous.slot, previous.slot_index))
+        {
+            return false;
+        }
+        let changed = Self::merge_spot_collateral_stats(
+            &mut self.spot_collateral_params,
+            update,
+            &mut self.spot_collateral_oracle_slots,
+        );
+        self.last_spot_collateral_stats = Some(update.clone());
+        changed
+    }
+
+    fn merge_spot_collateral_stats(
+        collaterals: &mut [SpotCollateralParams],
+        update: &SpotCollateralStatsUpdate,
+        oracle_slots: &mut HashMap<u32, u64>,
+    ) -> bool {
+        let mut changed = false;
+        for stats in &update.assets {
+            let Ok(asset_index) = u32::try_from(stats.asset_index) else {
+                continue;
+            };
+            let Some(params) = collaterals
+                .iter_mut()
+                .find(|entry| entry.asset_index == asset_index)
+            else {
+                continue;
+            };
+            let max_global = stats.max_global_balance.into_inner();
+            let curr_global = stats.curr_global_balance.into_inner();
+            if params.max_global_balance != max_global {
+                params.max_global_balance = max_global;
+                changed = true;
+            }
+            if params.curr_global_balance != curr_global {
+                params.curr_global_balance = curr_global;
+                changed = true;
+            }
+            if let (SpotCollateralPricing::Oracle(existing), Some(oracle)) =
+                (&mut params.pricing, &stats.oracle_price)
+            {
+                let incoming_slot = oracle.last_update_slot.map(|slot| slot.into_inner());
+                if let (Some(incoming), Some(&current)) =
+                    (incoming_slot, oracle_slots.get(&asset_index))
+                    && incoming < current
+                {
+                    continue;
+                }
+                if let Some(slot) = incoming_slot {
+                    oracle_slots.insert(asset_index, slot);
+                } else {
+                    oracle_slots.remove(&asset_index);
+                }
+                let next = SpotPrice {
+                    ticks: Ticks::new(oracle.ticks.into_inner()),
+                    tick_size: QuoteLotsPerBaseLotPerTick::new(oracle.tick_size.into_inner()),
+                    base_lot_decimals: oracle.base_lot_decimals,
+                };
+                if *existing != next {
+                    *existing = next;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub fn exchange(&self) -> &ExchangeView {
@@ -499,6 +645,7 @@ mod tests {
     fn collateral_registry_builds_the_spot_margin_context() {
         let mut metadata = PhoenixMetadata::new(exchange_view());
         let mut response = CollateralAssetsResponse {
+            slot: None,
             assets: vec![CollateralAssetMetadata {
                 metadata: None,
                 asset_index: 0xffff_0000,
@@ -508,6 +655,7 @@ mod tests {
                     is_active: false,
                     mint: None,
                     perp_asset_index: Some(1),
+                    perp_market_symbol: None,
                     max_per_trader_balance: JsSafeU64::from(10),
                     max_global_balance: JsSafeU64::from(20),
                     curr_global_balance: JsSafeU64::from(3),
@@ -573,8 +721,13 @@ mod tests {
             ticks: JsSafeU64::from(1_234),
             tick_size: JsSafeU64::from(1),
             base_lot_decimals: 2,
+            last_update_slot: Some(JsSafeU64::from(100)),
+            last_update_timestamp: Some(JsSafeU64::from(1_733_068_800)),
+            stale_threshold_slots: Some(JsSafeU64::from(150)),
+            hard_stale_multiplier: Some(10),
         });
-        assert!(metadata.apply_spot_collaterals(response).unwrap());
+        response.slot = Some(JsSafeU64::from(100));
+        assert!(metadata.apply_spot_collaterals(response.clone()).unwrap());
         assert_eq!(
             metadata.spot_collateral_params()[0].pricing,
             SpotCollateralPricing::Oracle(SpotPrice {
@@ -584,6 +737,123 @@ mod tests {
             })
         );
         assert_eq!(metadata.collateral_pricing_symbols().count(), 0);
+
+        let stats_update = crate::types::prelude::SpotCollateralStatsUpdate {
+            slot: 105,
+            slot_index: 2,
+            assets: vec![crate::types::prelude::SpotCollateralStatsData {
+                asset_index: 0xFFFF_0000,
+                symbol: "SOL".to_string(),
+                decimals: 9,
+                perp_asset_index: None,
+                max_global_balance: JsSafeU64::from(20_000_000_000),
+                curr_global_balance: JsSafeU64::from(3_000_000_000),
+                remaining_global_balance: JsSafeU64::from(17_000_000_000),
+                oracle_price: Some(SpotOraclePriceView {
+                    ticks: JsSafeU64::from(1_500),
+                    tick_size: JsSafeU64::from(1),
+                    base_lot_decimals: 2,
+                    last_update_slot: Some(JsSafeU64::from(104)),
+                    last_update_timestamp: Some(JsSafeU64::from(1_733_068_805)),
+                    stale_threshold_slots: Some(JsSafeU64::from(150)),
+                    hard_stale_multiplier: Some(10),
+                }),
+            }],
+            events: None,
+        };
+        assert!(metadata.apply_spot_collateral_stats(&stats_update));
+        assert_eq!(
+            metadata.spot_collateral_params()[0].max_global_balance,
+            20_000_000_000
+        );
+        assert_eq!(
+            metadata.spot_collateral_params()[0].curr_global_balance,
+            3_000_000_000
+        );
+        assert_eq!(
+            metadata.spot_collateral_params()[0].pricing,
+            SpotCollateralPricing::Oracle(SpotPrice {
+                ticks: Ticks::new(1_500),
+                tick_size: QuoteLotsPerBaseLotPerTick::new(1),
+                base_lot_decimals: 2,
+            })
+        );
+        assert!(!metadata.apply_spot_collateral_stats(&stats_update));
+
+        let mut older_stats = stats_update;
+        older_stats.slot_index = 1;
+        older_stats.assets[0].max_global_balance = 25.into();
+        older_stats.assets[0].curr_global_balance = 4.into();
+        older_stats.assets[0].oracle_price.as_mut().unwrap().ticks = 1_300.into();
+        assert!(!metadata.apply_spot_collateral_stats(&older_stats));
+
+        response.assets[0]
+            .spot
+            .as_mut()
+            .unwrap()
+            .min_margin_discount_bps = 650;
+        assert!(
+            metadata
+                .apply_exchange_message(ExchangeMessage::Delta(ExchangeDeltaMessage {
+                    version: 1,
+                    sequence_number: 2.into(),
+                    slot: 105,
+                    slot_index: 1,
+                    ops: vec![ExchangeDeltaOp::SpotCollateralsUpdated {
+                        assets: response.assets.clone(),
+                    }],
+                }))
+                .unwrap()
+        );
+        let [params] = metadata.spot_collateral_params() else {
+            panic!("expected one spot collateral asset");
+        };
+        assert_eq!(params.min_margin_discount, BasisPoints::new(650));
+        assert_eq!(params.max_global_balance, 20_000_000_000);
+        assert_eq!(params.curr_global_balance, 3_000_000_000);
+        assert!(
+            matches!(params.pricing, SpotCollateralPricing::Oracle(price) if price.ticks == Ticks::new(1_500))
+        );
+
+        let mut slotless = response.clone();
+        slotless.slot = None;
+        let quote = slotless.assets[0]
+            .spot
+            .as_mut()
+            .unwrap()
+            .oracle_price
+            .as_mut()
+            .unwrap();
+        quote.ticks = 1_800.into();
+        assert!(metadata.apply_spot_collaterals(slotless.clone()).unwrap());
+        let params = &metadata.spot_collateral_params()[0];
+        assert_eq!(params.max_global_balance, 20);
+        assert!(
+            matches!(params.pricing, SpotCollateralPricing::Oracle(price) if price.ticks == Ticks::new(1_500))
+        );
+
+        slotless.assets[0]
+            .spot
+            .as_mut()
+            .unwrap()
+            .oracle_price
+            .as_mut()
+            .unwrap()
+            .last_update_slot = Some(105.into());
+        assert!(metadata.apply_spot_collaterals(slotless).unwrap());
+        older_stats.slot_index = 3;
+        assert!(metadata.apply_spot_collateral_stats(&older_stats));
+        let params = &metadata.spot_collateral_params()[0];
+        assert_eq!(params.max_global_balance, 25);
+        assert!(
+            matches!(params.pricing, SpotCollateralPricing::Oracle(price) if price.ticks == Ticks::new(1_800))
+        );
+
+        response.slot = Some(106.into());
+        assert!(metadata.apply_spot_collaterals(response).unwrap());
+        older_stats.slot_index = 4;
+        assert!(!metadata.apply_spot_collateral_stats(&older_stats));
+        assert_eq!(metadata.spot_collateral_params()[0].max_global_balance, 20);
     }
 
     #[test]

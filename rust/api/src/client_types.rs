@@ -14,8 +14,8 @@ use crate::subscription_key::SubscriptionKey;
 use crate::trader_state::Trader;
 use crate::types::prelude::{
     AllMidsData, CandleData, FillsMessage, FundingRateMessage, L2BookMessage, L2BookUpdate,
-    MarkPriceUpdate, MarketStatsUpdate, MarketStatsV2Update, Timeframe, TraderStateServerMessage,
-    TradesMessage,
+    MarkPriceUpdate, MarketStatsUpdate, MarketStatsV2Update, SpotCollateralStatsUpdate, Timeframe,
+    TraderStateServerMessage, TradesMessage,
 };
 use crate::ws_error::PhoenixWsError;
 
@@ -112,6 +112,8 @@ pub enum MarginTrigger {
 pub enum PhoenixClientEvent {
     /// Batched market stats from one server refresh cycle.
     MarketStatsV2Update { update: MarketStatsV2Update },
+    /// Batched spot collateral stats from one server refresh cycle.
+    SpotCollateralStatsUpdate { update: SpotCollateralStatsUpdate },
     /// Market stats update and previous market snapshot.
     MarketUpdate {
         symbol: String,

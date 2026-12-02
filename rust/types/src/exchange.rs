@@ -363,12 +363,14 @@ impl CollateralAssetMetadata {
         }
         let pricing = match (spot.perp_asset_index, &spot.oracle_price) {
             (Some(perp_asset_index), _) => SpotCollateralPricing::Perp {
-                symbol: resolve_perp_symbol(perp_asset_index).ok_or_else(|| {
-                    format!(
-                        "Collateral {} references unknown perp asset {perp_asset_index}",
-                        self.symbol
-                    )
-                })?,
+                symbol: resolve_perp_symbol(perp_asset_index)
+                    .or_else(|| spot.perp_market_symbol.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "Collateral {} references unknown perp asset {perp_asset_index}",
+                            self.symbol
+                        )
+                    })?,
             },
             (None, Some(oracle)) => SpotCollateralPricing::Oracle(SpotPrice {
                 ticks: Ticks::new(oracle.ticks.into_inner()),
@@ -402,6 +404,8 @@ pub struct SpotAssetConfig {
     pub is_active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perp_asset_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perp_market_symbol: Option<String>,
     pub max_per_trader_balance: JsSafeU64,
     pub max_global_balance: JsSafeU64,
     pub curr_global_balance: JsSafeU64,
@@ -425,11 +429,31 @@ pub struct SpotOraclePriceView {
     pub ticks: JsSafeU64,
     pub tick_size: JsSafeU64,
     pub base_lot_decimals: i8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_slot: Option<JsSafeU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_timestamp: Option<JsSafeU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_threshold_slots: Option<JsSafeU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_stale_multiplier: Option<u8>,
+}
+
+impl SpotOraclePriceView {
+    /// Convert this oracle price to USD (`quote` units, 6 decimals):
+    /// `ticks * tick_size * 10^base_lot_decimals / 10^6`.
+    pub fn price_usd(&self) -> f64 {
+        let ticks = self.ticks.into_inner() as f64;
+        let tick_size = self.tick_size.into_inner() as f64;
+        ticks * tick_size * 10f64.powi(i32::from(self.base_lot_decimals)) / 1_000_000.0
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CollateralAssetsResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<JsSafeU64>,
     pub assets: Vec<CollateralAssetMetadata>,
 }
 

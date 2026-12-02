@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::candles::{CandleData, Timeframe};
+use crate::exchange::SpotOraclePriceView;
 use crate::exchange_ws::{ExchangeMessage, ExchangeSnapshotEncoding};
+use crate::js_safe_ints::JsSafeU64;
 use crate::market::{L2BookUpdate, L2Orderbook, MarketStatsUpdate};
 use crate::trader::TraderStateServerMessage;
 use crate::trades::{TradesMessage, TradesSubscriptionRequest};
@@ -135,6 +137,8 @@ pub enum SubscriptionRequest {
     Market(MarketSubscriptionRequest),
     #[serde(rename = "marketStatsV2")]
     MarketStatsV2(MarketStatsV2SubscriptionRequest),
+    #[serde(rename = "spotCollateralStats")]
+    SpotCollateralStats,
     #[serde(rename = "trades")]
     Trades(TradesSubscriptionRequest),
     #[serde(rename = "candles")]
@@ -268,6 +272,149 @@ impl MarketStatsV2Update {
     }
 }
 
+/// Live dynamic state for one active spot collateral asset in a
+/// `spotCollateralStats` batch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotCollateralStatsData {
+    pub asset_index: i64,
+    pub symbol: String,
+    pub decimals: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perp_asset_index: Option<u32>,
+    pub max_global_balance: JsSafeU64,
+    pub curr_global_balance: JsSafeU64,
+    pub remaining_global_balance: JsSafeU64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_price: Option<SpotOraclePriceView>,
+}
+
+impl SpotCollateralStatsData {
+    /// Convert a native-unit amount of this asset to UI units using `decimals`.
+    pub fn native_to_ui(&self, amount: u64) -> f64 {
+        amount as f64 / 10f64.powi(self.decimals as i32)
+    }
+
+    /// Max global balance in UI units.
+    pub fn max_global_balance_ui(&self) -> f64 {
+        self.native_to_ui(self.max_global_balance.into_inner())
+    }
+
+    /// Current global balance in UI units.
+    pub fn curr_global_balance_ui(&self) -> f64 {
+        self.native_to_ui(self.curr_global_balance.into_inner())
+    }
+
+    /// Remaining global balance capacity in UI units.
+    pub fn remaining_global_balance_ui(&self) -> f64 {
+        self.native_to_ui(self.remaining_global_balance.into_inner())
+    }
+
+    /// Standalone oracle price in USD, when present.
+    pub fn oracle_price_usd(&self) -> Option<f64> {
+        self.oracle_price
+            .as_ref()
+            .map(SpotOraclePriceView::price_usd)
+    }
+}
+
+/// One parameter transition observed on a spot collateral asset between ticks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "field", rename_all = "camelCase")]
+pub enum SpotCollateralParamChange {
+    IsActive {
+        before: bool,
+        after: bool,
+    },
+    PerpAssetIndex {
+        before: Option<u32>,
+        after: Option<u32>,
+    },
+    MaxPerTraderBalance {
+        before: JsSafeU64,
+        after: JsSafeU64,
+    },
+    MaxGlobalBalance {
+        before: JsSafeU64,
+        after: JsSafeU64,
+    },
+    MinMarginDiscountBps {
+        before: u32,
+        after: u32,
+    },
+    MaxMarginDiscountBps {
+        before: u32,
+        after: u32,
+    },
+    MaxLiquidationDiscountBps {
+        before: u32,
+        after: u32,
+    },
+    MinLiquidationSlippageBps {
+        before: u32,
+        after: u32,
+    },
+    MaxLiquidationSize {
+        before: JsSafeU64,
+        after: JsSafeU64,
+    },
+    StaleThresholdSlots {
+        before: Option<JsSafeU64>,
+        after: Option<JsSafeU64>,
+    },
+    HardStaleMultiplier {
+        before: Option<u8>,
+        after: Option<u8>,
+    },
+    TickSize {
+        before: Option<JsSafeU64>,
+        after: Option<JsSafeU64>,
+    },
+    BaseLotDecimals {
+        before: Option<i8>,
+        after: Option<i8>,
+    },
+    /// Unknown parameter field added by a newer server version.
+    #[serde(other)]
+    Other,
+}
+
+/// Optional lifecycle or parameter-change events attached to a
+/// `spotCollateralStats` batch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SpotCollateralStatsEvent {
+    #[serde(rename_all = "camelCase")]
+    AssetAdded {
+        asset_index: i64,
+        symbol: String,
+        slot: u64,
+        slot_index: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    ParamsChanged {
+        asset_index: i64,
+        symbol: String,
+        slot: u64,
+        slot_index: u32,
+        changes: Vec<SpotCollateralParamChange>,
+    },
+    /// Unknown event kind added by a newer server version.
+    #[serde(other)]
+    Other,
+}
+
+/// Batched spot collateral stats from one server refresh cycle.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotCollateralStatsUpdate {
+    pub slot: u64,
+    pub slot_index: u32,
+    pub assets: Vec<SpotCollateralStatsData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<SpotCollateralStatsEvent>>,
+}
+
 /// L2 orderbook snapshot from the l2Book channel.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -356,6 +503,8 @@ pub enum ServerMessage {
     Market(MarketStatsUpdate),
     #[serde(rename = "marketStatsV2")]
     MarketStatsV2(MarketStatsV2Update),
+    #[serde(rename = "spotCollateralStats")]
+    SpotCollateralStats(SpotCollateralStatsUpdate),
     #[serde(rename = "trades")]
     Trades(TradesMessage),
     #[serde(rename = "candle", alias = "candles")]
@@ -907,5 +1056,89 @@ mod tests {
             .expect("entry without mid should adapt");
         assert_eq!(legacy.mid_price, None);
         assert_eq!(legacy.mark_price, 3.0);
+    }
+
+    #[test]
+    fn spot_collateral_stats_deserializes_known_and_future_events() {
+        let message: ServerMessage = serde_json::from_value(serde_json::json!({
+            "channel": "spotCollateralStats",
+            "slot": 382910445,
+            "slotIndex": 12,
+            "assets": [{
+                "assetIndex": 4294836225i64,
+                "symbol": "JitoSOL",
+                "decimals": 9,
+                "maxGlobalBalance": "10000000000000",
+                "currGlobalBalance": "2500000000000",
+                "remainingGlobalBalance": "7500000000000",
+                "oraclePrice": {
+                    "ticks": "185420000",
+                    "tickSize": "1",
+                    "baseLotDecimals": 0,
+                    "lastUpdateSlot": 382910440,
+                    "lastUpdateTimestamp": 1733068800,
+                    "staleThresholdSlots": 150,
+                    "hardStaleMultiplier": 10
+                }
+            }],
+            "events": [
+                {
+                    "kind": "paramsChanged",
+                    "assetIndex": 4294836225i64,
+                    "symbol": "JitoSOL",
+                    "slot": 382910445,
+                    "slotIndex": 12,
+                    "changes": [
+                        { "field": "maxGlobalBalance", "before": "5000000000000", "after": "10000000000000" },
+                        { "field": "futureParamField", "before": 1, "after": 2 }
+                    ]
+                },
+                {
+                    "kind": "futureEventKind",
+                    "assetIndex": 4294836225i64
+                }
+            ]
+        }))
+        .unwrap();
+
+        let ServerMessage::SpotCollateralStats(update) = message else {
+            panic!("expected SpotCollateralStats message");
+        };
+        assert_eq!(update.slot, 382910445);
+        assert_eq!(update.slot_index, 12);
+        assert_eq!(update.assets.len(), 1);
+        assert_eq!(update.assets[0].symbol, "JitoSOL");
+        assert_eq!(update.assets[0].decimals, 9);
+        assert_eq!(update.assets[0].max_global_balance_ui(), 10_000.0);
+        assert_eq!(update.assets[0].curr_global_balance_ui(), 2_500.0);
+        assert_eq!(update.assets[0].remaining_global_balance_ui(), 7_500.0);
+        assert_eq!(update.assets[0].oracle_price_usd(), Some(185.42));
+        assert_eq!(
+            update.assets[0]
+                .oracle_price
+                .as_ref()
+                .and_then(|o| o.last_update_slot)
+                .map(u64::from),
+            Some(382910440)
+        );
+        let events = update.events.expect("events present");
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            SpotCollateralStatsEvent::ParamsChanged {
+                asset_index: 4294836225,
+                symbol: "JitoSOL".to_string(),
+                slot: 382910445,
+                slot_index: 12,
+                changes: vec![
+                    SpotCollateralParamChange::MaxGlobalBalance {
+                        before: JsSafeU64::from(5_000_000_000_000),
+                        after: JsSafeU64::from(10_000_000_000_000),
+                    },
+                    SpotCollateralParamChange::Other,
+                ],
+            }
+        );
+        assert_eq!(events[1], SpotCollateralStatsEvent::Other);
     }
 }

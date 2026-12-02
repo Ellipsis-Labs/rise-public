@@ -78,6 +78,11 @@ pub struct CollateralAssetTotals {
     pub decimals: i32,
     pub deposited: CollateralFlowTotal,
     pub withdrawn: CollateralFlowTotal,
+    /// Number of deposit or withdrawal events for this asset that had no
+    /// event-time price and are excluded from `deposited.value` /
+    /// `withdrawn.value`.
+    #[serde(default)]
+    pub unpriced_events: u64,
 }
 
 /// Lifetime deposit and withdrawal totals for a user across all subaccounts

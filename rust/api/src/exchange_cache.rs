@@ -3,10 +3,11 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
+use phoenix_rise_types::exchange::SpotOraclePriceView;
 use phoenix_rise_types::prelude::{
     CollateralAssetMetadata, ExchangeDeltaMessage, ExchangeDeltaOp, ExchangeMarketParameterUpdate,
     ExchangeMarketSnapshot, ExchangeSnapshotMessage, ExchangeSnapshotView, ExchangeStateSnapshot,
-    MarketPublicMetadata, MarketStatus,
+    MarketPublicMetadata, MarketStatus, SpotCollateralStatsUpdate,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -98,6 +99,8 @@ pub struct PhoenixExchangeCacheStore {
     markets_by_symbol: HashMap<String, usize>,
     markets_by_asset_id: HashMap<u32, usize>,
     markets_by_pubkey: HashMap<String, usize>,
+    spot_collaterals_by_asset_index: HashMap<i64, usize>,
+    spot_oracle_prices_by_asset_index: HashMap<i64, SpotOraclePriceView>,
 }
 
 impl PhoenixExchangeCacheStore {
@@ -111,6 +114,59 @@ impl PhoenixExchangeCacheStore {
 
     pub fn spot_collaterals(&self) -> &[CollateralAssetMetadata] {
         &self.snapshot.spot_collaterals
+    }
+
+    pub fn spot_collateral_by_asset_index(
+        &self,
+        asset_index: i64,
+    ) -> Option<&CollateralAssetMetadata> {
+        self.spot_collaterals_by_asset_index
+            .get(&asset_index)
+            .and_then(|index| self.snapshot.spot_collaterals.get(*index))
+    }
+
+    pub fn spot_oracle_price(&self, asset_index: i64) -> Option<&SpotOraclePriceView> {
+        self.spot_oracle_prices_by_asset_index.get(&asset_index)
+    }
+
+    pub fn spot_oracle_prices(&self) -> &HashMap<i64, SpotOraclePriceView> {
+        &self.spot_oracle_prices_by_asset_index
+    }
+
+    /// Patch cached standalone spot oracle prices per `asset_index` without
+    /// replacing untouched entries. Returns the number of assets whose cached
+    /// price actually changed.
+    pub fn apply_spot_oracle_prices(
+        &mut self,
+        updates: impl IntoIterator<Item = (i64, SpotOraclePriceView)>,
+    ) -> usize {
+        let mut changed = 0usize;
+        for (asset_index, price) in updates {
+            if let Some(current) = self.spot_oracle_prices_by_asset_index.get(&asset_index) {
+                if current == &price || is_older_spot_oracle_price(current, &price) {
+                    continue;
+                }
+            }
+            self.spot_oracle_prices_by_asset_index
+                .insert(asset_index, price.clone());
+            if let Some(&idx) = self.spot_collaterals_by_asset_index.get(&asset_index)
+                && let Some(asset) = self.snapshot.spot_collaterals.get_mut(idx)
+                && let Some(spot) = asset.spot.as_mut()
+            {
+                spot.oracle_price = Some(price);
+            }
+            changed += 1;
+        }
+        changed
+    }
+
+    pub fn apply_spot_collateral_stats(&mut self, update: &SpotCollateralStatsUpdate) -> usize {
+        self.apply_spot_oracle_prices(update.assets.iter().filter_map(|asset| {
+            asset
+                .oracle_price
+                .clone()
+                .map(|price| (i64::from(asset.asset_index), price))
+        }))
     }
 
     pub fn market(&self, symbol: &str) -> Option<&ExchangeMarketSnapshot> {
@@ -354,16 +410,59 @@ impl PhoenixExchangeCacheStore {
             markets_by_pubkey.insert(market.market_pubkey.clone(), index);
         }
 
+        let mut spot_collaterals_by_asset_index =
+            HashMap::with_capacity(snapshot.spot_collaterals.len());
+        let mut spot_oracle_prices_by_asset_index = HashMap::new();
+        for (index, asset) in snapshot.spot_collaterals.iter().enumerate() {
+            spot_collaterals_by_asset_index.insert(asset.asset_index, index);
+            if let Some(price) = asset.spot.as_ref().and_then(|s| s.oracle_price.clone()) {
+                spot_oracle_prices_by_asset_index.insert(asset.asset_index, price);
+            }
+        }
+
         Self {
             snapshot,
             markets_by_symbol,
             markets_by_asset_id,
             markets_by_pubkey,
+            spot_collaterals_by_asset_index,
+            spot_oracle_prices_by_asset_index,
         }
     }
 
-    fn replace_snapshot(&mut self, snapshot: ExchangeSnapshotView) {
+    fn replace_snapshot(&mut self, mut snapshot: ExchangeSnapshotView) {
+        for asset in &mut snapshot.spot_collaterals {
+            let Some(current) = self
+                .spot_oracle_prices_by_asset_index
+                .get(&asset.asset_index)
+            else {
+                continue;
+            };
+            let Some(spot) = asset.spot.as_mut() else {
+                continue;
+            };
+            let preserve = match &spot.oracle_price {
+                None => true,
+                Some(incoming) => is_older_spot_oracle_price(current, incoming),
+            };
+            if preserve {
+                spot.oracle_price = Some(current.clone());
+            }
+        }
         *self = Self::from_snapshot(snapshot);
+    }
+}
+
+fn is_older_spot_oracle_price(
+    current: &SpotOraclePriceView,
+    incoming: &SpotOraclePriceView,
+) -> bool {
+    let Some(curr_slot) = current.last_update_slot else {
+        return false;
+    };
+    match incoming.last_update_slot {
+        None => true,
+        Some(next_slot) => next_slot.into_inner() < curr_slot.into_inner(),
     }
 }
 
@@ -470,6 +569,53 @@ impl SharedExchangeCacheStore {
             .read()
             .as_ref()
             .map(|store| store.spot_collaterals().to_vec())
+    }
+
+    pub fn spot_collateral_by_asset_index(
+        &self,
+        asset_index: i64,
+    ) -> Option<CollateralAssetMetadata> {
+        self.inner
+            .store
+            .read()
+            .as_ref()
+            .and_then(|store| store.spot_collateral_by_asset_index(asset_index).cloned())
+    }
+
+    pub fn spot_oracle_price(&self, asset_index: i64) -> Option<SpotOraclePriceView> {
+        self.inner
+            .store
+            .read()
+            .as_ref()
+            .and_then(|store| store.spot_oracle_price(asset_index).cloned())
+    }
+
+    pub fn spot_oracle_prices(&self) -> HashMap<i64, SpotOraclePriceView> {
+        self.inner
+            .store
+            .read()
+            .as_ref()
+            .map(|store| store.spot_oracle_prices().clone())
+            .unwrap_or_default()
+    }
+
+    pub fn apply_spot_oracle_prices(
+        &self,
+        updates: impl IntoIterator<Item = (i64, SpotOraclePriceView)>,
+    ) -> usize {
+        let mut guard = self.inner.store.write();
+        guard
+            .as_mut()
+            .map(|store| store.apply_spot_oracle_prices(updates))
+            .unwrap_or(0)
+    }
+
+    pub fn apply_spot_collateral_stats(&self, update: &SpotCollateralStatsUpdate) -> usize {
+        let mut guard = self.inner.store.write();
+        guard
+            .as_mut()
+            .map(|store| store.apply_spot_collateral_stats(update))
+            .unwrap_or(0)
     }
 
     /// The current Phoenix root authority, or `None` when the store has not
@@ -827,6 +973,7 @@ pub(super) mod tests {
                     is_active: true,
                     mint: None,
                     perp_asset_index: Some(1),
+                    perp_market_symbol: Some("SOL".to_string()),
                     max_per_trader_balance: 1_000_000_000u64.into(),
                     max_global_balance: 10_000_000_000u64.into(),
                     curr_global_balance: 500_000_000u64.into(),
@@ -1313,5 +1460,52 @@ pub(super) mod tests {
                 found: 12,
             }
         );
+    }
+
+    #[test]
+    fn preserves_newer_spot_oracle_quote_across_deltas_and_older_snapshots() {
+        let mut cache = PhoenixExchangeCacheStore::new(build_snapshot(10, 0));
+        cache.apply_snapshot_message(&build_snapshot_message(10));
+
+        let slot_14 = SpotOraclePriceView {
+            ticks: 19_000u64.into(),
+            tick_size: 10_000u64.into(),
+            base_lot_decimals: 0,
+            last_update_slot: Some(14u64.into()),
+            last_update_timestamp: None,
+            stale_threshold_slots: None,
+            hard_stale_multiplier: None,
+        };
+        assert_eq!(
+            cache.apply_spot_oracle_prices([(0xffff_0000, slot_14.clone())]),
+            1
+        );
+        assert_eq!(cache.spot_oracle_price(0xffff_0000), Some(&slot_14));
+
+        // Unrelated market delta preserves slot-14 quote.
+        cache
+            .apply_delta(&build_open_interest_cap_delta(11, 8_000))
+            .expect("delta applies");
+        assert_eq!(cache.spot_oracle_price(0xffff_0000), Some(&slot_14));
+
+        // Older registry snapshot (slot 13) must not overwrite slot-14 quote.
+        let mut older_snapshot = build_snapshot(16, 0);
+        if let Some(spot) = older_snapshot
+            .spot_collaterals
+            .first_mut()
+            .and_then(|asset| asset.spot.as_mut())
+        {
+            spot.oracle_price = Some(SpotOraclePriceView {
+                ticks: 18_000u64.into(),
+                tick_size: 10_000u64.into(),
+                base_lot_decimals: 0,
+                last_update_slot: Some(13u64.into()),
+                last_update_timestamp: None,
+                stale_threshold_slots: None,
+                hard_stale_multiplier: None,
+            });
+        }
+        cache.apply_snapshot(older_snapshot, ExchangeCacheSnapshotSource::Http);
+        assert_eq!(cache.spot_oracle_price(0xffff_0000), Some(&slot_14));
     }
 }

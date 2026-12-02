@@ -82,7 +82,7 @@ Typed REST access without the reconnecting live runtime.
 - Exchange and market data: `exchange()`, `markets()`, `candles()`;
   `markets()` includes `get_market_view` and `get_price_history`
 - Trader and history routes: `traders()`, `orders()`, `trades()`,
-  `collateral()`, `funding()`; `traders()` includes
+  `positions()`, `collateral()`, `funding()`; `traders()` includes
   `get_trader_state_snapshot` (every subaccount of one trader PDA with optional
   margin/risk at the response's slot and slot index) and
   `get_trader_order_history_v2`. Margin is HTTP-only: each subaccount has
