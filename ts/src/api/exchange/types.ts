@@ -8,8 +8,21 @@ import {
 
 export type ExchangeRunningState =
   "unknown" | "active" | "maintenance" | "suspended";
+const ExchangeRunningStateEnumSchema = z.enum([
+  "unknown",
+  "active",
+  "maintenance",
+  "suspended",
+]);
+/** Decodes running states this SDK does not recognize as `"unknown"`. */
 export const ExchangeRunningStateSchema: z.ZodType<ExchangeRunningState> =
-  z.enum(["unknown", "active", "maintenance", "suspended"]);
+  z.codec(z.string(), ExchangeRunningStateEnumSchema, {
+    decode: (value): ExchangeRunningState => {
+      const parsed = ExchangeRunningStateEnumSchema.safeParse(value);
+      return parsed.success ? parsed.data : "unknown";
+    },
+    encode: (value) => value,
+  });
 
 // ---------------------------------------------------------------------------
 // Authority Set

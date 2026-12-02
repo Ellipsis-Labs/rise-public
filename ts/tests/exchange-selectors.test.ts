@@ -262,6 +262,24 @@ describe("exchange selectors", () => {
     expect(selection.store.getState().market?.tickSize).toBe(250);
     expect(selection.store.getState().latestChange?.symbol).toBe("SOL");
 
+    // An update to another market still advances the selection's lastUpdatedMs.
+    exchangeStore.setState((state) => ({
+      ...state,
+      marketsBySymbol: {
+        ...state.marketsBySymbol,
+        BTC: { ...state.marketsBySymbol.BTC!, tickSize: 500 },
+      },
+      lastUpdatedMs: 1_700_000_020_000,
+    }));
+    expect(selection.store.getState().lastUpdatedMs).toBe(1_700_000_020_000);
+    expect(selection.store.getState().lastUpdatedMs).toBe(
+      projectPhoenixExchangeMarketState(exchangeStore.getState(), "SOL")
+        .lastUpdatedMs
+    );
+    const unchanged = selection.store.getState();
+    exchangeStore.setState((state) => ({ ...state }));
+    expect(selection.store.getState()).toBe(unchanged);
+
     selection.set("BTC");
     expect(selection.store.getState().symbol).toBe("BTC");
     expect(selection.store.getState().market?.symbol).toBe("BTC");

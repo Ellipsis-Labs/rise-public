@@ -1,9 +1,13 @@
+import type { TransportAwareAsyncIterable } from "@/ws/adapters/_utils/updateStreamFactory";
+
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface ResourceLifecycle {
   retain(): () => void;
   pin(): void;
+  setActive(active: boolean): void;
+  isActive(): boolean;
   close(): boolean;
   isClosed(): boolean;
   hasDemand(): boolean;
@@ -19,8 +23,10 @@ export const createLifecycle = (
   let closed = false;
   let retainCount = 0;
   let pinned = false;
+  let active = true;
 
-  const hasDemand = (): boolean => !closed && (pinned || retainCount > 0);
+  const hasDemand = (): boolean =>
+    !closed && active && (pinned || retainCount > 0);
 
   const updateDemand = (wasDemand: boolean): void => {
     const nextDemand = hasDemand();
@@ -66,6 +72,16 @@ export const createLifecycle = (
       pinned = true;
       updateDemand(wasDemand);
     },
+    setActive: (nextActive: boolean) => {
+      if (closed || active === nextActive) {
+        return;
+      }
+
+      const wasDemand = hasDemand();
+      active = nextActive;
+      updateDemand(wasDemand);
+    },
+    isActive: () => active,
     close: () => {
       if (closed) {
         return false;
@@ -91,6 +107,12 @@ export const normalizeBackgroundError = (
   fallbackMessage: string
 ): Error => (error instanceof Error ? error : new Error(fallbackMessage));
 
+const isTransportAware = <TMessage>(
+  stream: AsyncIterable<TMessage>
+): stream is TransportAwareAsyncIterable<TMessage> =>
+  typeof (stream as Partial<TransportAwareAsyncIterable<TMessage>>)
+    .onTransportDisconnect === "function";
+
 export const runRetryLoop = async <TMessage>(params: {
   shouldContinue: () => boolean;
   backoffMs: number;
@@ -98,15 +120,27 @@ export const runRetryLoop = async <TMessage>(params: {
   stream: (signal: AbortSignal) => AsyncIterable<TMessage>;
   onMessage: (message: TMessage) => void | Promise<void>;
   onDisconnect?: () => void | Promise<void>;
+  /**
+   * Called when the socket under a still-open stream drops. The stream keeps
+   * running and resumes delivering messages after the transport reconnects.
+   */
+  onTransportDisconnect?: () => void;
   onError?: (error: unknown) => void | Promise<void>;
   afterBackoff?: () => void | Promise<void>;
 }): Promise<void> => {
   while (params.shouldContinue()) {
     const controller = new AbortController();
     params.onController?.(controller);
+    let removeTransportListener: (() => void) | undefined;
 
     try {
-      for await (const message of params.stream(controller.signal)) {
+      const stream = params.stream(controller.signal);
+      if (params.onTransportDisconnect && isTransportAware(stream)) {
+        removeTransportListener = stream.onTransportDisconnect?.(
+          params.onTransportDisconnect
+        );
+      }
+      for await (const message of stream) {
         if (controller.signal.aborted || !params.shouldContinue()) {
           break;
         }
@@ -126,6 +160,7 @@ export const runRetryLoop = async <TMessage>(params: {
 
       await params.onError?.(error);
     } finally {
+      removeTransportListener?.();
       params.onController?.(null);
       controller.abort();
     }

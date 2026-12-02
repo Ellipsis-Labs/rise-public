@@ -110,6 +110,66 @@ const summarizeRequestBody = (
   };
 };
 
+const createAbortError = (signal?: AbortSignal): Error => {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  const error = new Error(
+    typeof signal?.reason === "string"
+      ? signal.reason
+      : "The operation was aborted"
+  );
+  error.name = "AbortError";
+  return error;
+};
+
+const throwIfAborted = (signal?: AbortSignal): void => {
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+};
+
+/**
+ * Stops waiting on `promise` when `signal` aborts. The underlying work keeps
+ * running, so shared work such as a session refresh is not cancelled.
+ */
+const waitWithSignal = <T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<T> => {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    void promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+};
+
+const sleepWithSignal = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+};
+
 const parseErrorPayload = async (
   response: Response
 ): Promise<{
@@ -259,9 +319,29 @@ export class PhoenixHttpClient implements HttpTransport {
     url: URL,
     method: string,
     headers: Record<string, string>,
-    body: string | undefined
+    body: string | undefined,
+    signal?: AbortSignal
   ): Promise<Response> {
+    throwIfAborted(signal);
+
     const controller = new AbortController();
+    let fetchSignal = controller.signal;
+    let detachCallerSignal: (() => void) | undefined;
+    if (signal) {
+      if (typeof AbortSignal.any === "function") {
+        // The composed signal stays linked to the caller's signal while the
+        // response body is read, without leaving a listener on it.
+        fetchSignal = AbortSignal.any([signal, controller.signal]);
+      } else {
+        // Without AbortSignal.any, caller cancellation is forwarded only until
+        // response headers arrive, so a reused caller signal does not
+        // accumulate listeners.
+        const onCallerAbort = () => controller.abort(signal.reason);
+        signal.addEventListener("abort", onCallerAbort, { once: true });
+        detachCallerSignal = () =>
+          signal.removeEventListener("abort", onCallerAbort);
+      }
+    }
     const timer = setTimeout(() => controller.abort(), this.timeout);
 
     try {
@@ -269,9 +349,12 @@ export class PhoenixHttpClient implements HttpTransport {
         method,
         headers,
         body,
-        signal: controller.signal,
+        signal: fetchSignal,
       });
     } catch (error) {
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
       const message =
         error instanceof Error ? error.message : "unknown network error";
       throw new Error(
@@ -280,6 +363,7 @@ export class PhoenixHttpClient implements HttpTransport {
       );
     } finally {
       clearTimeout(timer);
+      detachCallerSignal?.();
     }
   }
 
@@ -291,7 +375,8 @@ export class PhoenixHttpClient implements HttpTransport {
 
   private async waitForRateLimitCooldown(
     method: string,
-    url: URL
+    url: URL,
+    signal?: AbortSignal
   ): Promise<void> {
     if (
       this.rateLimitCooldown === null ||
@@ -301,6 +386,9 @@ export class PhoenixHttpClient implements HttpTransport {
     }
 
     while (true) {
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
       const waitMs = Math.max(0, this.rateLimitCooldownUntilMs - Date.now());
       if (waitMs === 0) {
         return;
@@ -314,7 +402,7 @@ export class PhoenixHttpClient implements HttpTransport {
         waitMs: jitteredWaitMs,
         releaseJitterMs: jitteredWaitMs - waitMs,
       });
-      await new Promise((resolve) => setTimeout(resolve, jitteredWaitMs));
+      await sleepWithSignal(jitteredWaitMs, signal);
     }
   }
 
@@ -357,17 +445,18 @@ export class PhoenixHttpClient implements HttpTransport {
     options?: RequestOptions,
     body?: unknown
   ): Promise<Response> {
+    const signal = options?.signal;
+    throwIfAborted(signal);
     const url = new URL(`${this.apiUrl}${endpoint}`);
     if (options?.params) appendQueryParams(url, options.params);
     const startedAt = Date.now();
 
     const authMode = options?.auth ?? "optional";
-    const authEnabled =
-      authMode !== "disabled" && this.authRuntime !== undefined;
-    const session = authEnabled
-      ? await this.authRuntime?.maybeGetSession()
+    const authRuntime = authMode === "disabled" ? undefined : this.authRuntime;
+    const session = authRuntime
+      ? await waitWithSignal(authRuntime.maybeGetSession(), signal)
       : undefined;
-    if (authEnabled && authMode === "required" && !session) {
+    if (authRuntime && authMode === "required" && !session) {
       throw new PhoenixAuthError(
         "Authenticated request requires a valid auth session",
         "no_auth_session"
@@ -391,7 +480,7 @@ export class PhoenixHttpClient implements HttpTransport {
 
       const baseHeaders: Record<string, string> = {
         ...getPhoenixClientHeader(),
-        ...(await this.resolveExtraHeaders()),
+        ...(await waitWithSignal(this.resolveExtraHeaders(), signal)),
         ...options?.headers,
       };
       if (requestBody !== undefined) {
@@ -403,12 +492,13 @@ export class PhoenixHttpClient implements HttpTransport {
           ...baseHeaders,
         };
         if (authorization) headers.Authorization = authorization;
-        await this.waitForRateLimitCooldown(method, url);
+        await this.waitForRateLimitCooldown(method, url, signal);
         const response = await this.performFetch(
           url,
           method,
           headers,
-          requestBody
+          requestBody,
+          signal
         );
         this.recordRateLimitCooldown(response, method, url);
         return response;
@@ -460,7 +550,7 @@ export class PhoenixHttpClient implements HttpTransport {
           attempt: rateLimitRetries + 2,
           retryAfterSeconds: retry.retryAfterSeconds,
         });
-        await new Promise((resolve) => setTimeout(resolve, retry.waitMs));
+        await sleepWithSignal(retry.waitMs, signal);
         totalRateLimitWaitMs = retry.nextTotalWaitMs;
         rateLimitRetries += 1;
         authorizedResponse = await execute(
@@ -480,16 +570,22 @@ export class PhoenixHttpClient implements HttpTransport {
       }
 
       if (
-        authEnabled &&
+        authRuntime &&
         session &&
         (authorizedResponse.status === 401 ||
           authorizedResponse.status === 403 ||
           authorizedResponse.status === 4401 ||
           authorizedResponse.status === 4403)
       ) {
-        const { code } = await parseErrorPayload(authorizedResponse.clone());
+        const { code } = await waitWithSignal(
+          parseErrorPayload(authorizedResponse.clone()),
+          signal
+        );
         if (code && AUTH_RETRYABLE_CODES.has(code)) {
-          const recovered = await this.authRuntime?.recoverAfterUnauthorized();
+          const recovered = await waitWithSignal(
+            authRuntime.recoverAfterUnauthorized(),
+            signal
+          );
           if (recovered) {
             debugRise("http", "request:auth-retry", {
               method: method.toUpperCase(),

@@ -155,4 +155,41 @@ describe("market-data selectors", () => {
     selection.close();
     expect(release).toHaveBeenCalledTimes(1);
   });
+
+  it("does not notify selection subscribers when an unrelated market ticks", () => {
+    const store = createStore<PhoenixMarketDataStoreState>(
+      createMarketDataState
+    );
+    const marketData: PhoenixMarketData = {
+      store,
+      retain: vi.fn(() => () => {}),
+      ready: vi.fn(async () => store.getState()),
+      status: () => store.getState().status,
+      snapshot: () => store.getState(),
+      market: (symbol) => store.getState().marketsBySymbol[symbol],
+      reconnect: vi.fn(),
+      close: vi.fn(),
+    };
+
+    const selection = createPhoenixMarketDataSelection(marketData, "SOL");
+    const listener = vi.fn();
+    selection.store.subscribe(listener);
+
+    // Update a different symbol (BTC) while SOL's row is unchanged
+    store.setState((state) => ({
+      ...state,
+      symbols: ["BTC", "SOL"],
+      marketsBySymbol: {
+        ...state.marketsBySymbol,
+        BTC: {
+          ...state.marketsBySymbol.SOL!,
+          symbol: "BTC",
+          markPrice: 90_000,
+        },
+      },
+    }));
+
+    expect(listener).not.toHaveBeenCalled();
+    selection.close();
+  });
 });

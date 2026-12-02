@@ -115,25 +115,69 @@ export const projectPhoenixExchangeMarketState = (
   return projected;
 };
 
+const resolveMarketSymbol = (
+  state: PhoenixExchangeStoreState,
+  symbol: string
+): string | undefined => {
+  const trimmed = symbol.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed in state.marketsBySymbol) {
+    return trimmed;
+  }
+  const normalized = normalizeSymbol(trimmed);
+  return state.marketSymbols.find(
+    (candidate) => normalizeSymbol(candidate) === normalized
+  );
+};
+
+const sameExchangeMarketState = (
+  left: PhoenixExchangeMarketState,
+  right: PhoenixExchangeMarketState
+): boolean =>
+  left.symbol === right.symbol &&
+  left.market === right.market &&
+  left.metadata === right.metadata &&
+  left.status === right.status &&
+  left.latestChange === right.latestChange &&
+  left.health === right.health &&
+  left.source === right.source &&
+  left.lastUpdatedMs === right.lastUpdatedMs;
+
 export const selectPhoenixExchangeMarket =
   (symbol: string) =>
-  (state: PhoenixExchangeStoreState): ExchangeMarketSnapshot | null =>
-    projectPhoenixExchangeMarketState(state, symbol).market;
+  (state: PhoenixExchangeStoreState): ExchangeMarketSnapshot | null => {
+    const marketSymbol = resolveMarketSymbol(state, symbol);
+    return marketSymbol ? (state.marketsBySymbol[marketSymbol] ?? null) : null;
+  };
 
 export const selectPhoenixExchangeMarketStatus =
   (symbol: string) =>
-  (state: PhoenixExchangeStoreState): ExchangeMarketStatusSummary | null =>
-    projectPhoenixExchangeMarketState(state, symbol).status;
+  (state: PhoenixExchangeStoreState): ExchangeMarketStatusSummary | null => {
+    const marketSymbol = resolveMarketSymbol(state, symbol);
+    return marketSymbol
+      ? (state.marketStatusBySymbol[marketSymbol] ?? null)
+      : null;
+  };
 
 export const selectPhoenixExchangeMarketMetadata =
   (symbol: string) =>
-  (state: PhoenixExchangeStoreState): MarketPublicMetadata | null =>
-    projectPhoenixExchangeMarketState(state, symbol).metadata;
+  (state: PhoenixExchangeStoreState): MarketPublicMetadata | null => {
+    const marketSymbol = resolveMarketSymbol(state, symbol);
+    return marketSymbol
+      ? (state.marketMetadataBySymbol[marketSymbol] ?? null)
+      : null;
+  };
 
 export const selectPhoenixExchangeMarketChange =
   (symbol: string) =>
-  (state: PhoenixExchangeStoreState): ExchangeRelevantChange | null =>
-    projectPhoenixExchangeMarketState(state, symbol).latestChange;
+  (state: PhoenixExchangeStoreState): ExchangeRelevantChange | null => {
+    const marketSymbol = resolveMarketSymbol(state, symbol);
+    return marketSymbol
+      ? (state.latestChangeBySymbol[marketSymbol] ?? null)
+      : null;
+  };
 
 export const selectPhoenixExchangeMarketState =
   (symbol: string | null) =>
@@ -208,7 +252,10 @@ export const createPhoenixExchangeMarketSelection = (
     if (closed) {
       return;
     }
-    store.setState(projectPhoenixExchangeMarketState(state, currentSymbol));
+    const nextState = projectPhoenixExchangeMarketState(state, currentSymbol);
+    store.setState((previous) =>
+      sameExchangeMarketState(previous, nextState) ? previous : nextState
+    );
   });
 
   const selection: PhoenixExchangeMarketSelection = {

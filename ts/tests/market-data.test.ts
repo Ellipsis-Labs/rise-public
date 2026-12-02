@@ -544,4 +544,83 @@ describe("createPhoenixMarketData", () => {
     resource.close();
     marketData.close();
   });
+
+  it("keeps the newest price when an unchanged price is followed by a delayed older one", async () => {
+    const allMids = createGlobalPort<AllMidsUpdate>();
+    const markPrice = createMarkPricePort();
+    const marketData = createPhoenixMarketData({
+      exchange: createExchangeStub(),
+      allMids: allMids.port,
+      markPrice: markPrice.port,
+    });
+    const release = marketData.retain();
+    await marketData.ready();
+    await waitUntil(() => markPrice.calls.includes("SOL-PERP"));
+    const mid = () => marketData.market("SOL-PERP")?.mid;
+    const mark = () => marketData.market("SOL-PERP")?.markPrice;
+
+    allMids.push({ mids: { "SOL-PERP": 100 }, slot: 10n, slotIndex: 0 });
+    await waitUntil(() => mid() === 100);
+    const row = marketData.market("SOL-PERP");
+    allMids.push({ mids: { "SOL-PERP": 100 }, slot: 12n, slotIndex: 2 });
+    allMids.push({ mids: { "SOL-PERP": 90 }, slot: 11n, slotIndex: 0 });
+    // Same slot, earlier position within it.
+    allMids.push({ mids: { "SOL-PERP": 80 }, slot: 12n, slotIndex: 1 });
+    allMids.push({ mids: { "BTC-PERP": 1 }, slot: 13n, slotIndex: 0 });
+    await waitUntil(() => marketData.market("BTC-PERP")?.mid === 1);
+    expect(mid()).toBe(100);
+    expect(marketData.market("SOL-PERP")).toBe(row);
+
+    markPrice.push("SOL-PERP", {
+      symbol: "SOL-PERP",
+      slot: 20n,
+      slotIndex: 2,
+      markPrice: 101,
+    });
+    markPrice.push("SOL-PERP", {
+      symbol: "SOL-PERP",
+      slot: 20n,
+      slotIndex: 1,
+      markPrice: 99,
+    });
+    markPrice.push("SOL-PERP", {
+      symbol: "SOL-PERP",
+      slot: 20n,
+      slotIndex: 3,
+      markPrice: 102,
+    });
+    await waitUntil(() => mark() === 102);
+    expect(marketData.snapshot().latestChange?.markPrice).toBe(102);
+    expect(marketData.snapshot().latestChange?.previousMarkPrice).toBe(101);
+
+    release();
+    marketData.close();
+  });
+
+  it("does not reopen streams on reconnect while paused", async () => {
+    const allMids = createGlobalPort<AllMidsUpdate>();
+    let opened = 0;
+    const marketData = createPhoenixMarketData({
+      exchange: createExchangeStub(),
+      allMids: (signal?: AbortSignal) => {
+        opened += 1;
+        return allMids.port(signal);
+      },
+    });
+    const release = marketData.retain();
+    await marketData.ready();
+    expect(opened).toBe(1);
+
+    marketData.setActive?.(false);
+    marketData.reconnect();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(opened).toBe(1);
+    expect(marketData.status().isConnected).toBe(false);
+
+    marketData.setActive?.(true);
+    await waitUntil(() => opened === 2);
+
+    release();
+    marketData.close();
+  });
 });

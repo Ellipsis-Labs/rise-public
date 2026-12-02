@@ -138,6 +138,7 @@ const createScopedWsClient = (
     {
       scopedKey: string;
       unsubMsg: SubscriptionMessage;
+      onDisconnect?: () => void;
     }
   >();
 
@@ -151,6 +152,7 @@ const createScopedWsClient = (
           type: "unsubscribe",
           subscription: subMsg.subscription,
         },
+        onDisconnect: options?.onDisconnect,
       });
       wsClient.subscribe(scopedKey, subMsg, onMessage, {
         ...options,
@@ -180,10 +182,16 @@ const createScopedWsClient = (
       return wsClient.onSubscriptionStatus?.(listener) ?? (() => {});
     },
     close() {
-      for (const { scopedKey, unsubMsg } of scopedSubscriptions.values()) {
-        wsClient.unsubscribe(scopedKey, unsubMsg);
-      }
+      const entries = Array.from(scopedSubscriptions.values());
       scopedSubscriptions.clear();
+      for (const { scopedKey, unsubMsg, onDisconnect } of entries) {
+        wsClient.unsubscribe(scopedKey, unsubMsg);
+        try {
+          onDisconnect?.();
+        } catch {
+          // Listener errors must not disrupt websocket teardown.
+        }
+      }
       if (ownsWsClient) {
         wsClient.close();
       }

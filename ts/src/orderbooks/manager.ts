@@ -5,6 +5,7 @@ import {
   normalizeBackgroundError,
   runRetryLoop,
 } from "@/internal/_resourceRuntime";
+import { streamConnectionKey } from "@/internal/_streamConnection";
 import type { L2BookUpdate } from "@/ws/adapters/l2-book/wire";
 import type {
   PhoenixOrderbookBootstrapSnapshot,
@@ -24,6 +25,21 @@ import type {
 const DEFAULT_RESYNC_BACKOFF_MS = 1_000;
 
 const EMPTY_LEVELS: readonly PhoenixOrderbookLevel[] = [];
+const EMPTY_STATUS: PhoenixOrderbookStatus = {
+  health: "cold",
+  isConnected: false,
+  isLoading: false,
+  error: null,
+};
+
+const sameOrderbookStatus = (
+  left: PhoenixOrderbookStatus,
+  right: PhoenixOrderbookStatus
+): boolean =>
+  left.health === right.health &&
+  left.isConnected === right.isConnected &&
+  left.isLoading === right.isLoading &&
+  left.error === right.error;
 
 const normalizeSymbol = (symbol: string) => symbol.trim().toLowerCase();
 
@@ -145,6 +161,31 @@ const buildBook = (params: {
   };
 };
 
+type BookPosition = {
+  slot: bigint | null;
+  slotIndex: number | null;
+};
+
+/**
+ * Orders two books by `(slot, slotIndex)`. Returns null when either book has
+ * no slot. A missing slot index compares equal within the same slot.
+ */
+const compareBookPosition = (
+  next: BookPosition,
+  current: BookPosition
+): number | null => {
+  if (next.slot === null || current.slot === null) {
+    return null;
+  }
+  if (next.slot !== current.slot) {
+    return next.slot > current.slot ? 1 : -1;
+  }
+  if (next.slotIndex === null || current.slotIndex === null) {
+    return 0;
+  }
+  return Math.sign(next.slotIndex - current.slotIndex);
+};
+
 const preserveBookReference = (
   previous: PhoenixOrderbookSnapshot | null,
   next: PhoenixOrderbookSnapshot
@@ -153,22 +194,25 @@ const preserveBookReference = (
     return next;
   }
 
+  const bidsEqual = levelsEqual(previous.bids, next.bids);
+  const asksEqual = levelsEqual(previous.asks, next.asks);
+
   if (
     previous.symbol === next.symbol &&
     previous.slot === next.slot &&
     previous.timestampMs === next.timestampMs &&
     previous.mid === next.mid &&
     previous.spread === next.spread &&
-    levelsEqual(previous.bids, next.bids) &&
-    levelsEqual(previous.asks, next.asks)
+    bidsEqual &&
+    asksEqual
   ) {
     return previous;
   }
 
   return {
     ...next,
-    bids: levelsEqual(previous.bids, next.bids) ? previous.bids : next.bids,
-    asks: levelsEqual(previous.asks, next.asks) ? previous.asks : next.asks,
+    bids: bidsEqual ? previous.bids : next.bids,
+    asks: asksEqual ? previous.asks : next.asks,
     bestBid:
       previous.bestBid &&
       next.bestBid &&
@@ -194,12 +238,7 @@ const createInitialStoreState = (
   key,
   symbol,
   bypassExecutionBand,
-  status: {
-    health: "cold",
-    isConnected: false,
-    isLoading: false,
-    error: null,
-  },
+  status: EMPTY_STATUS,
   book: null,
   bids: EMPTY_LEVELS,
   asks: EMPTY_LEVELS,
@@ -223,8 +262,17 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
     null;
   private streamPromise: Promise<void> | null = null;
   private streamAbort: AbortController | null = null;
+  private streamEpoch = 0;
+  /** Connection that delivered the last live update. */
+  private liveConnection: string | null = null;
+  /** Slot index of the applied book; null when its source did not report one. */
+  private bookSlotIndex: number | null = null;
   private readonly requestOptions?: PhoenixOrderbookRequestOptions;
   private readonly lifecycle = createLifecycle({
+    onDemandStart: () => {
+      this.bootstrapInBackground(false);
+      this.ensureStreamLoop();
+    },
     onDemandStop: () => {
       this.stopStream();
       this.updateStatus((status) => ({
@@ -263,7 +311,9 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
     }
 
     const release = this.lifecycle.retain();
-    void this.ensureBootstrapped(false);
+    if (this.lifecycle.isActive()) {
+      this.bootstrapInBackground(false);
+    }
     this.ensureStreamLoop();
     return release;
   }
@@ -285,17 +335,26 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
   }
 
   reconnect(): void {
-    if (this.lifecycle.isClosed()) return;
+    if (this.lifecycle.isClosed() || !this.lifecycle.isActive()) return;
     this.stopStream();
     this.updateStatus((status) => ({
       ...status,
       health: this.snapshot() ? "recovering" : "cold",
+      isConnected: false,
       isLoading: this.snapshot() === null,
       error: null,
     }));
-    void this.ensureBootstrapped(true).finally(() => {
-      this.ensureStreamLoop();
-    });
+    void this.ensureBootstrapped(true)
+      .catch((error: unknown) => {
+        this.config.onBackgroundError?.(error);
+      })
+      .finally(() => {
+        this.ensureStreamLoop();
+      });
+  }
+
+  setActive(active: boolean): void {
+    this.lifecycle.setActive(active);
   }
 
   subscribe(
@@ -329,10 +388,14 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
     updater: (status: PhoenixOrderbookStatus) => PhoenixOrderbookStatus
   ): void {
     const current = this.store.getState();
+    const nextStatus = updater(current.status);
+    if (sameOrderbookStatus(current.status, nextStatus)) {
+      return;
+    }
     this.store.setState(
       {
         ...current,
-        status: updater(current.status),
+        status: nextStatus,
       },
       true
     );
@@ -341,6 +404,16 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
   private stopStream(): void {
     this.streamAbort?.abort();
     this.streamAbort = null;
+    this.liveConnection = null;
+  }
+
+  private bootstrapInBackground(force: boolean): void {
+    if (!this.config.api) {
+      return;
+    }
+    void this.ensureBootstrapped(force).catch((error: unknown) => {
+      this.config.onBackgroundError?.(error);
+    });
   }
 
   private ensureStreamLoop(): void {
@@ -369,12 +442,30 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
       onController: (controller) => {
         this.streamAbort = controller;
       },
-      stream: (signal) =>
-        this.config.l2Book!(this.wireSymbol, this.requestOptions, signal),
+      stream: (signal) => {
+        this.streamEpoch += 1;
+        return this.config.l2Book!(
+          this.wireSymbol,
+          this.requestOptions,
+          signal
+        );
+      },
       onMessage: (update) => {
-        this.applyBookFromUpdate(update, "live");
+        const connection = streamConnectionKey(this.streamEpoch, update);
+        const isConnectionBaseline = connection !== this.liveConnection;
+        this.liveConnection = connection;
+        this.applyBookFromUpdate(update, isConnectionBaseline);
       },
       onDisconnect: () => {
+        this.updateStatus((status) => ({
+          ...status,
+          health: this.snapshot() ? "recovering" : "cold",
+          isConnected: false,
+        }));
+      },
+      onTransportDisconnect: () => {
+        const current = this.store.getState().status;
+        if (!current.isConnected && current.health !== "bootstrapped") return;
         this.updateStatus((status) => ({
           ...status,
           health: this.snapshot() ? "recovering" : "cold",
@@ -390,7 +481,7 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
         this.updateStatus((status) => ({
           ...status,
           health: this.snapshot() ? "recovering" : "cold",
-          isConnected: this.snapshot() !== null,
+          isConnected: false,
           error: normalizedError,
         }));
       },
@@ -404,22 +495,70 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
     });
   }
 
+  /**
+   * Applies a book unless it is older than the current one. The first live
+   * update of a connection is that connection's baseline and always applies.
+   * A fetched book replaces a live book only when it is strictly newer.
+   */
   private applyBook(
     nextBook: PhoenixOrderbookSnapshot,
-    health: PhoenixOrderbookHealth
+    slotIndex: number | null,
+    health: PhoenixOrderbookHealth,
+    source: "fetch" | "live",
+    isConnectionBaseline = false
   ): void {
     const current = this.store.getState();
+    if (current.book && !isConnectionBaseline) {
+      const order = compareBookPosition(
+        { slot: nextBook.slot, slotIndex },
+        { slot: current.book.slot, slotIndex: this.bookSlotIndex }
+      );
+      const currentIsLive = current.source === "live";
+      if (source === "fetch") {
+        if (order === null) {
+          if (
+            nextBook.slot === null &&
+            (current.book.slot !== null || currentIsLive)
+          ) {
+            return;
+          }
+        } else if (order < 0 || (order === 0 && currentIsLive)) {
+          return;
+        }
+      } else if (order !== null && order < 0) {
+        return;
+      }
+    }
+    this.bookSlotIndex =
+      !isConnectionBaseline &&
+      current.book !== null &&
+      nextBook.slot !== null &&
+      current.book.slot === nextBook.slot &&
+      slotIndex === null
+        ? this.bookSlotIndex
+        : slotIndex;
     const book = preserveBookReference(current.book, nextBook);
+    const candidateStatus: PhoenixOrderbookStatus = {
+      health,
+      isConnected: health === "live",
+      isLoading: false,
+      error: null,
+    };
+    const status = sameOrderbookStatus(current.status, candidateStatus)
+      ? current.status
+      : candidateStatus;
+    if (
+      book === current.book &&
+      status === current.status &&
+      current.source === source
+    ) {
+      return;
+    }
     this.store.setState(
       {
         ...current,
         symbol: book.symbol,
-        status: {
-          health,
-          isConnected: health === "live",
-          isLoading: false,
-          error: null,
-        },
+        status,
         book,
         bids: book.bids,
         asks: book.asks,
@@ -431,6 +570,7 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
         timestamp: book.timestamp,
         timestampMs: book.timestampMs,
         lastUpdatedMs: Date.now(),
+        source,
       },
       true
     );
@@ -451,13 +591,13 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
       asks: toLevels(snapshot.asks, "asks"),
       mid: snapshot.mid ?? null,
     });
-    this.applyBook(book, "bootstrapped");
-    return book;
+    this.applyBook(book, null, "bootstrapped", "fetch");
+    return this.snapshot() ?? book;
   }
 
   private applyBookFromUpdate(
     update: L2BookUpdate,
-    health: PhoenixOrderbookHealth
+    isConnectionBaseline: boolean
   ): PhoenixOrderbookSnapshot {
     const book = buildBook({
       symbol: update.market || this.wireSymbol,
@@ -467,8 +607,14 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
       bids: toLevelsFromUpdate(update.bids, "bids"),
       asks: toLevelsFromUpdate(update.asks, "asks"),
     });
-    this.applyBook(book, health);
-    return book;
+    this.applyBook(
+      book,
+      update.slotIndex ?? null,
+      "live",
+      "live",
+      isConnectionBaseline
+    );
+    return this.snapshot() ?? book;
   }
 
   private async ensureBootstrapped(
@@ -524,15 +670,23 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
           error instanceof Error
             ? error
             : new Error(`Failed to bootstrap orderbook for ${this.symbol}`);
+        // The websocket stream reports its own connection state; an HTTP
+        // failure does not disconnect a stream that is still delivering.
+        const current = this.store.getState();
+        const streamConnected = current.status.isConnected;
         this.store.setState(
           {
-            ...this.store.getState(),
+            ...current,
             status: {
-              ...this.store.getState().status,
+              ...current.status,
               isLoading: false,
-              isConnected: this.snapshot() !== null,
+              isConnected: streamConnected,
               error: normalizedError,
-              health: this.snapshot() ? "recovering" : "cold",
+              health: streamConnected
+                ? "live"
+                : this.snapshot()
+                  ? "recovering"
+                  : "cold",
             },
           },
           true
@@ -550,6 +704,7 @@ class PhoenixOrderbookResourceImpl implements PhoenixOrderbookResource {
 class PhoenixOrderbookManagerImpl implements PhoenixOrderbookManager {
   private readonly resources =
     createResourceRegistry<PhoenixOrderbookResourceImpl>();
+  private active = true;
 
   constructor(private readonly config: PhoenixOrderbookManagerConfig) {}
 
@@ -559,13 +714,26 @@ class PhoenixOrderbookManagerImpl implements PhoenixOrderbookManager {
   ): PhoenixOrderbookResource {
     const request = normalizeOrderbookRequest(input, options);
     const key = getOrderbookStoreKey(request);
-    return this.resources.getOrCreate(
-      key,
-      () =>
-        new PhoenixOrderbookResourceImpl(request, this.config, () => {
+    return this.resources.getOrCreate(key, () => {
+      const resource = new PhoenixOrderbookResourceImpl(
+        request,
+        this.config,
+        () => {
           this.resources.delete(key);
-        })
-    );
+        }
+      );
+      if (!this.active) {
+        resource.setActive(false);
+      }
+      return resource;
+    });
+  }
+
+  setActive(active: boolean): void {
+    this.active = active;
+    for (const resource of this.resources.values()) {
+      resource.setActive(active);
+    }
   }
 
   async prefetch(

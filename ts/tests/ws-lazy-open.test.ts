@@ -320,4 +320,22 @@ describe("rise ws lazy connection mode", () => {
 
     ws.close();
   });
+
+  it("does not construct a socket when close() runs while connect() is resolving protocol", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
+
+    const ws = createWsClient({
+      url: "wss://example.com/v1/ws",
+      authMode: "anonymous",
+      connectMode: "eager",
+    });
+
+    ws.close();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(MockWebSocket.instances).toHaveLength(0);
+  });
 });
