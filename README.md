@@ -543,8 +543,12 @@ The TypeScript equivalents are also available through `client.api.collateral()`.
 | Build a swap                | `buildSwapTransaction(request)`                    | `build_swap_transaction(&request)`                        |
 
 History requests require a `limit` and accept `nextCursor` / `prevCursor`
-(`next_cursor` / `prev_cursor` in Rust). History amounts are signed native
-units; totals are native-unit magnitudes with event-time USD values.
+(`next_cursor` / `prev_cursor` in Rust). History amounts are signed native units.
+Deposits and withdrawals also carry their signed event-time USD value in
+`valueUsd` (`value_usd` in Rust), rounded toward zero to whole quote lots
+($0.000001 each). Unpriced flows and other event categories carry null, and
+older servers omit the field. Lifetime totals report positive magnitudes for
+each direction.
 
 ```ts
 const swap = await client.collateral().buildSwapTransaction({
