@@ -189,9 +189,31 @@ pub struct TwapParentOrderHistoryItem {
     pub filled_base_qty: Option<String>,
     pub filled_quote_qty: Option<String>,
     pub placed_at: Option<DateTime<Utc>>,
+    /// The TWAP's position in history: its last child execution, or its
+    /// placement when no child executed.
     pub terminal_at: DateTime<Utc>,
     pub sort_key: String,
-    pub children: Vec<OrderHistoryV2Item>,
+    /// Successful child executions, including dust executions.
+    pub child_orders_executed: i64,
+}
+
+/// Query for one page of a TWAP's child orders.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwapChildOrdersQueryParams {
+    pub limit: i64,
+    /// Opaque cursor from the previous page of the same TWAP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// A TWAP's child orders in execution order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TwapChildOrdersResponse {
+    pub data: Vec<OrderHistoryV2Item>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
 }
 
 #[cfg(test)]
@@ -249,7 +271,7 @@ mod tests {
             "filledQuoteQty": null,
             "terminalAt": "2026-10-12T16:00:00Z",
             "sortKey": "opaque-sort-key",
-            "children": []
+            "childOrdersExecuted": 0
         });
         let response = json!({
             "data": { "twapOrders": [parent.clone()], "singleOrders": [] },

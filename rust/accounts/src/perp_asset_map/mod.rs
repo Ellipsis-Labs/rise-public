@@ -33,8 +33,10 @@ pub(super) const MAX_ORACLES: usize = 5;
 
 const PERP_ASSET_MAP_HEADER_LEN: usize = core::mem::size_of::<PerpAssetMapHeader>();
 const PERP_ASSET_MAP_ENTRY_LEN: usize = core::mem::size_of::<PerpAssetMapEntry>();
-const PERP_ASSET_MAP_LEN: usize =
+/// Allocation size of a Phoenix perp asset map account, including its header.
+pub const PERP_ASSET_MAP_ACCOUNT_LEN: usize =
     PERP_ASSET_MAP_HEADER_LEN + MAX_NUMBER_OF_PERP_ASSETS * PERP_ASSET_MAP_ENTRY_LEN;
+const PERP_ASSET_MAP_LEN: usize = PERP_ASSET_MAP_ACCOUNT_LEN;
 
 const_assert_eq!(core::mem::size_of::<StableIndexedShortMapHeader>(), 16);
 const_assert_eq!(core::mem::size_of::<PerpAssetMapHeader>(), 48);

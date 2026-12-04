@@ -298,10 +298,10 @@ pub fn mainnet_bpf_program_cache_dir() -> PathBuf {
         return repo_root.join("target/deploy/.cache");
     }
 
-    if let Ok(current_dir) = std::env::current_dir() {
-        if let Some(cargo_root) = find_cargo_target_root(&current_dir) {
-            return cargo_root.join("target/deploy/.cache");
-        }
+    if let Ok(current_dir) = std::env::current_dir()
+        && let Some(cargo_root) = find_cargo_target_root(&current_dir)
+    {
+        return cargo_root.join("target/deploy/.cache");
     }
     if let Some(cargo_root) = find_cargo_target_root(&manifest_dir) {
         return cargo_root.join("target/deploy/.cache");

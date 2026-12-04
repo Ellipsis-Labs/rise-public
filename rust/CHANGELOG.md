@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.17.0 - 2026-12-04
+
+Source Phoenix commit: `88ffa4795bb5f57e020c7514190c71a7634e5b3e`
+
+### Summary
+
+- Rise Rust 0.17.0 adds exchange administration to `ix` (`admin::ExchangeAdminBuilder`). It covers exchange and market setup, status, fees, leverage and risk, withdrawal parameters, permissions, trader fee multipliers, and commodity-session controls. It also adds `get_trader_address` and `derive_trader_address` PDA helpers, and the new `UpdatePerpRiskFactors` instruction.
+- `litesvm-test` gains a configurable exchange builder (`SdkLocalnetContext::builder`). It supports custom markets, collateral, maker and spline liquidity, and mark-price control. It also adds trading, conditional-order, after-hours, Flight builder-fee and `extra_program` helpers. Transaction results decode Phoenix events and on-chain failures, and live metadata is read from the VM. `programs/example-program` includes a reference test.
+- `api` and `types` add `get_twap_child_orders` with `TwapChildOrdersQueryParams` and `TwapChildOrdersResponse`. `PhoenixMetadata::apply_market_snapshot` applies account-derived market snapshots without floating-point conversion. `accounts` exposes `PERP_ASSET_MAP_ACCOUNT_LEN` and `WITHDRAW_QUEUE_ACCOUNT_LEN`.
+
+### Breaking Changes
+
+- `ix` and `accounts`: the `PhoenixInstruction`, `PhoenixAccount` and other instruction and account discriminant enums are now `#[non_exhaustive]`. Downstream `match` expressions need a wildcard arm.
+- `ix` and `accounts`: `ALL` changed from a fixed-size array `[Self; N]` to `&'static [Self]`. Code that relied on the array type or by-value iteration must change, for example to `for &x in ALL` or `ALL.iter().copied()`.
+- `types`: `TwapParentOrderHistoryItem.children` (a `Vec<OrderHistoryV2Item>`) is removed. It is replaced by `child_orders_executed: i64`, and the wire field `children` is now `childOrdersExecuted`. Fetch child orders through `get_twap_child_orders`.
+
+### Consumer Notes
+
+- Migrating TWAP history: read `child_orders_executed` for the count. Page children with `get_twap_child_orders(parent_order_id, params)`, using the `parentOrderId` from the organized history entry and the opaque cursor from each page.
+- `litesvm-test` now depends on `phoenix-rise-accounts`, `phoenix-rise-core` (with the `events` feature), `phoenix-rise-events`, `solana-clock` and `solana-message`. Dev-dependency graphs and lockfiles will pick these up.
+- Builder-created exchanges need the Phoenix and Ember SBF artifacts. Add Hawkeye and Flight artifacts if your tests use them. Set `RISE_SDK_LOCALNET_REQUIRE_PROGRAMS=1` to fail instead of skip when artifacts are missing.
+- `build()` returns an initialized context, so do not call `execute_setup()` on it. The existing fixture flow and helpers such as `move_market_price_usd` are unchanged. `set_mark_price` is the new helper that also moves managed maker liquidity.
+
 ## v0.16.0 - 2026-12-04
 
 Source Phoenix commit: `f3de1f00c2e55630174dd387f4e93411a604f20f`

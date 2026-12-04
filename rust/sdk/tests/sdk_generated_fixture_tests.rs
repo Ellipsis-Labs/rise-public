@@ -276,12 +276,14 @@ fn generated_perp_asset_map_account_fixture_matches_rise_decoders() {
 
 #[test]
 fn generated_instruction_fixtures_match_rise_discriminants() {
-    // The loop below only checks the instructions the fixture happens to
-    // contain, so a stale fixture would pass silently. Pin the count so a
-    // missed regeneration fails loudly instead.
+    // Every public instruction variant must be present in the generated
+    // fixture.
     assert_eq!(
         instruction_fixtures().instructions.len(),
-        136,
+        PhoenixInstruction::ALL.len()
+            + EmberInstruction::ALL.len()
+            + FlightInstruction::ALL.len()
+            + HawkeyeInstruction::ALL.len(),
         "regenerate with `cargo run -p eternal-cli -- sdk-fixtures export`"
     );
 

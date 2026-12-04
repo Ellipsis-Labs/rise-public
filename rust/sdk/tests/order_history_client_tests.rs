@@ -7,7 +7,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use parking_lot::Mutex;
 use phoenix_rise::api::{PhoenixHttpClient, PhoenixHttpError};
-use phoenix_rise::types::order_history_v2::OrderHistoryV2QueryParams;
+use phoenix_rise::types::order_history_v2::{
+    OrderHistoryV2QueryParams, TwapChildOrdersQueryParams,
+};
 use phoenix_rise::types::trader_http::{OrderHistoryQueryParams, OrderStatus};
 use serde_json::{Value, json};
 use solana_pubkey::Pubkey;
@@ -40,6 +42,10 @@ impl TestServer {
             .route("/v1/users/{authority}/orders_v2", get(history_handler))
             .route("/v1/traders/{trader_pda}/orders_v2", get(history_handler))
             .route("/v1/trader/{authority}/order-history", get(history_handler))
+            .route(
+                "/v1/twap-orders/{parent_order_id}/children",
+                get(history_handler),
+            )
             .with_state(TestState {
                 requests: requests.clone(),
                 status,
@@ -129,7 +135,7 @@ fn organized_response() -> Value {
                 "nChildOrders": 2, "nDustOrders": null, "cooldownSlots": 75,
                 "status": "filled", "requestedBaseQty": null, "filledBaseQty": "1",
                 "filledQuoteQty": "150", "placedAt": null, "terminalAt": "2026-10-12T10:00:00Z",
-                "sortKey": "opaque-parent-key", "children": [child_order()]
+                "sortKey": "opaque-parent-key", "childOrdersExecuted": 2
             }],
             "singleOrders": [standalone_order()]
         },
@@ -221,14 +227,7 @@ async fn organized_v2_methods_preserve_parent_metadata_children_and_cursors() {
         assert_eq!(parent.n_dust_orders, None);
         assert_eq!(parent.requested_base_qty, None);
         assert_eq!(parent.filled_base_qty.as_deref(), Some("1"));
-        assert_eq!(
-            parent.children[0]
-                .fill_before_placement
-                .as_ref()
-                .unwrap()
-                .total_quote_qty_filled,
-            "150"
-        );
+        assert_eq!(parent.child_orders_executed, 2);
         assert_eq!(response.data.single_orders.len(), 1);
         assert_eq!(response.data.single_orders[0].parent_order_type, None);
         assert_eq!(response.prev_cursor.as_deref(), Some("ohg1:opaque+cursor="));
@@ -337,5 +336,42 @@ async fn organized_history_preserves_api_error_handling() {
         result,
         Err(PhoenixHttpError::ApiError { status: 400, .. })
     ));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn twap_child_orders_method_pages_one_parent_by_its_id() {
+    let server = TestServer::new(
+        StatusCode::OK,
+        json!({ "data": [child_order()], "nextCursor": "tco1/opaque", "hasMore": true }),
+    )
+    .await;
+    let page = server
+        .client
+        .get_twap_child_orders(
+            "twap:100:2:7",
+            TwapChildOrdersQueryParams {
+                limit: 1,
+                cursor: Some("tco1:+/=".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.data.len(), 1);
+    assert_eq!(
+        page.data[0].parent_order_id.as_deref(),
+        Some("twap:100:2:7")
+    );
+    assert_eq!(page.next_cursor.as_deref(), Some("tco1/opaque"));
+    assert!(page.has_more);
+    let requests = server.requests.lock().clone();
+    assert_eq!(requests[0].path, "/v1/twap-orders/twap:100:2:7/children");
+    assert_eq!(
+        requests[0].query,
+        HashMap::from([
+            ("limit".to_string(), "1".to_string()),
+            ("cursor".to_string(), "tco1:+/=".to_string()),
+        ])
+    );
     server.shutdown().await;
 }

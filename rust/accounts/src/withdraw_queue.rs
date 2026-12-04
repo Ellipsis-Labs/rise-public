@@ -18,8 +18,10 @@ pub const WITHDRAW_QUEUE_MAX_SIZE: usize = 2048;
 
 const WITHDRAW_QUEUE_NODE_LEN: usize = core::mem::size_of::<WithdrawQueueNode>();
 const WITHDRAW_QUEUE_PREFIX_LEN: usize = core::mem::size_of::<WithdrawQueuePrefix>();
-const WITHDRAW_QUEUE_LEN: usize =
+/// Allocation size of a Phoenix withdrawal queue account, including its header.
+pub const WITHDRAW_QUEUE_ACCOUNT_LEN: usize =
     WITHDRAW_QUEUE_PREFIX_LEN + (WITHDRAW_QUEUE_NODE_LEN * WITHDRAW_QUEUE_MAX_SIZE);
+const WITHDRAW_QUEUE_LEN: usize = WITHDRAW_QUEUE_ACCOUNT_LEN;
 
 const_assert_eq!(core::mem::size_of::<WithdrawThrottle>(), 32);
 const_assert_eq!(core::mem::size_of::<WithdrawQueueHeader>(), 120);

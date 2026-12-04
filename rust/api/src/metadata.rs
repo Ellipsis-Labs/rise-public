@@ -301,6 +301,38 @@ impl PhoenixMetadata {
             .filter_map(|params| params.pricing.perp_symbol())
     }
 
+    /// Apply an account-derived market snapshot without converting integer
+    /// prices or funding through floating point. The market must already be
+    /// present in the exchange with the same identity and lot sizes.
+    ///
+    /// As with market-stat updates, these are valuation inputs. Oracle
+    /// freshness and collateral-capacity checks remain the caller's concern.
+    pub fn apply_market_snapshot(
+        &mut self,
+        mut metadata: PerpAssetMetadata,
+        index_price: Ticks,
+    ) -> Result<(), String> {
+        let config = self
+            .exchange
+            .get_market(&metadata.symbol)
+            .ok_or_else(|| format!("Unknown symbol: {}", metadata.symbol))?;
+        if metadata.asset_id != u64::from(config.asset_id)
+            || metadata.base_lot_decimals != config.base_lots_decimals
+            || metadata.tick_size.as_inner() != config.tick_size
+        {
+            return Err(format!(
+                "Market snapshot identity or lot sizes differ for {}",
+                metadata.symbol
+            ));
+        }
+        metadata.symbol = config.symbol.clone();
+        self.index_prices
+            .insert(metadata.symbol.clone(), index_price);
+        self.perp_asset_metadata
+            .insert(metadata.symbol.clone(), metadata);
+        Ok(())
+    }
+
     pub fn apply_market_stats(&mut self, stats: &MarketStatsUpdate) -> Result<(), String> {
         let config = self
             .exchange
@@ -590,6 +622,46 @@ mod tests {
                 .into_iter()
                 .collect(),
         }
+    }
+
+    #[test]
+    fn account_market_snapshot_preserves_units_and_rejects_incompatible_identity() {
+        let mut metadata = PhoenixMetadata::new(exchange_view());
+        let mut snapshot = PerpAssetMetadata {
+            symbol: "sol-perp".into(),
+            asset_id: 1,
+            base_lot_decimals: 0,
+            tick_size: QuoteLotsPerBaseLotPerTick::new(1),
+            mark_price: Ticks::new(123_456_789),
+            cumulative_funding_rate: phoenix_rise_math::SignedQuoteLotsPerBaseLot::new(
+                9_007_199_254_740_993,
+            ),
+            ..PerpAssetMetadata::default()
+        };
+        metadata
+            .apply_market_snapshot(snapshot.clone(), Ticks::new(123_456_788))
+            .unwrap();
+        let market = metadata.get_perp_asset_metadata("SOL-PERP").unwrap();
+        assert_eq!(market.symbol, "SOL-PERP");
+        assert_eq!(market.mark_price.as_inner(), 123_456_789);
+        assert_eq!(
+            market.cumulative_funding_rate.as_inner(),
+            9_007_199_254_740_993
+        );
+        assert_eq!(
+            metadata.get_index_price("SOL-PERP").unwrap().as_inner(),
+            123_456_788
+        );
+        snapshot.tick_size = QuoteLotsPerBaseLotPerTick::new(10);
+        assert!(
+            metadata
+                .apply_market_snapshot(snapshot, Ticks::new(1))
+                .is_err()
+        );
+        assert_eq!(
+            metadata.get_index_price("SOL-PERP").unwrap().as_inner(),
+            123_456_788
+        );
     }
 
     #[test]

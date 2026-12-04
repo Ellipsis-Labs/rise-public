@@ -14,6 +14,187 @@ use crate::types::{
     push_trader_index_accounts,
 };
 
+/// Accounts shared by conditional-order executor and ping instructions.
+#[derive(Debug, Clone)]
+pub struct ConditionalOrderKeeperAccounts {
+    signer: Pubkey,
+    trader_account: Pubkey,
+    perp_asset_map: Pubkey,
+    orderbook: Pubkey,
+    global_trader_index: Vec<Pubkey>,
+    active_trader_buffer: Vec<Pubkey>,
+    permission_account: Pubkey,
+}
+
+impl ConditionalOrderKeeperAccounts {
+    pub fn builder() -> ConditionalOrderKeeperAccountsBuilder {
+        ConditionalOrderKeeperAccountsBuilder::default()
+    }
+}
+
+#[derive(Debug, Default)]
+#[must_use]
+pub struct ConditionalOrderKeeperAccountsBuilder {
+    signer: Option<Pubkey>,
+    market_authority: Option<Pubkey>,
+    trader_account: Option<Pubkey>,
+    perp_asset_map: Option<Pubkey>,
+    orderbook: Option<Pubkey>,
+    global_trader_index: Vec<Pubkey>,
+    active_trader_buffer: Vec<Pubkey>,
+    permission_account: Option<Pubkey>,
+}
+
+impl ConditionalOrderKeeperAccountsBuilder {
+    pub fn signer(mut self, value: Pubkey) -> Self {
+        self.signer = Some(value);
+        self
+    }
+
+    pub fn market_authority(mut self, value: Pubkey) -> Self {
+        self.market_authority = Some(value);
+        self
+    }
+
+    pub fn trader_account(mut self, value: Pubkey) -> Self {
+        self.trader_account = Some(value);
+        self
+    }
+
+    pub fn perp_asset_map(mut self, value: Pubkey) -> Self {
+        self.perp_asset_map = Some(value);
+        self
+    }
+
+    pub fn orderbook(mut self, value: Pubkey) -> Self {
+        self.orderbook = Some(value);
+        self
+    }
+
+    pub fn permission_account(mut self, value: Pubkey) -> Self {
+        self.permission_account = Some(value);
+        self
+    }
+
+    pub fn global_trader_index(mut self, value: Vec<Pubkey>) -> Self {
+        self.global_trader_index = value;
+        self
+    }
+
+    pub fn active_trader_buffer(mut self, value: Vec<Pubkey>) -> Self {
+        self.active_trader_buffer = value;
+        self
+    }
+
+    pub fn build(self) -> Result<ConditionalOrderKeeperAccounts, PhoenixIxError> {
+        let signer = self.signer.ok_or(PhoenixIxError::MissingField("signer"))?;
+        let market_authority = self
+            .market_authority
+            .ok_or(PhoenixIxError::MissingField("market_authority"))?;
+        let trader_account = self
+            .trader_account
+            .ok_or(PhoenixIxError::MissingField("trader_account"))?;
+        let perp_asset_map = self
+            .perp_asset_map
+            .ok_or(PhoenixIxError::MissingField("perp_asset_map"))?;
+        let orderbook = self
+            .orderbook
+            .ok_or(PhoenixIxError::MissingField("orderbook"))?;
+        if self.global_trader_index.is_empty() {
+            return Err(PhoenixIxError::MissingField("global_trader_index"));
+        }
+        if self.active_trader_buffer.is_empty() {
+            return Err(PhoenixIxError::MissingField("active_trader_buffer"));
+        }
+        let permission_account = match self.permission_account {
+            Some(permission) => permission,
+            None if signer == market_authority => signer,
+            None => crate::constants::get_permission_address(&market_authority, &signer)?,
+        };
+        Ok(ConditionalOrderKeeperAccounts {
+            signer,
+            trader_account,
+            perp_asset_map,
+            orderbook,
+            global_trader_index: self.global_trader_index,
+            active_trader_buffer: self.active_trader_buffer,
+            permission_account,
+        })
+    }
+}
+
+fn keeper_authority_accounts(params: &ConditionalOrderKeeperAccounts) -> Vec<AccountMeta> {
+    vec![
+        AccountMeta::readonly(*PHOENIX_PROGRAM_ID),
+        AccountMeta::readonly(*PHOENIX_LOG_AUTHORITY),
+        AccountMeta::writable(*PHOENIX_GLOBAL_CONFIGURATION),
+        AccountMeta::readonly_signer(params.signer),
+        AccountMeta::writable(params.permission_account),
+    ]
+}
+
+/// Execute one triggered conditional-order leg using market authority or a
+/// keeper granted the stop-loss permission.
+pub fn create_execute_conditional_orders_ix(
+    params: ConditionalOrderKeeperAccounts,
+    index: u8,
+    trigger_direction: Direction,
+) -> Result<Instruction, PhoenixIxError> {
+    validate_conditional_order_index(index)?;
+    let mut accounts = keeper_authority_accounts(&params);
+    accounts.extend([
+        AccountMeta::writable(params.trader_account),
+        AccountMeta::writable(params.perp_asset_map),
+    ]);
+    push_trader_index_accounts(
+        &mut accounts,
+        &params.global_trader_index,
+        &params.active_trader_buffer,
+    );
+    accounts.extend([
+        AccountMeta::writable(params.orderbook),
+        AccountMeta::writable(crate::constants::get_spline_collection_address(
+            &params.orderbook,
+        )?),
+        AccountMeta::writable(get_conditional_orders_address(&params.trader_account)?),
+    ]);
+    let mut data = crate::PhoenixInstruction::ExecuteConditionalOrders
+        .discriminant()
+        .to_vec();
+    data.extend(to_vec(&(index, trigger_direction)).expect("fixed conditional-order payload"));
+    Ok(Instruction {
+        program_id: *PHOENIX_PROGRAM_ID,
+        accounts,
+        data,
+    })
+}
+
+/// Synchronize attached conditional orders after their parent order fills.
+pub fn create_ping_conditional_orders_ix(
+    params: ConditionalOrderKeeperAccounts,
+) -> Result<Instruction, PhoenixIxError> {
+    let mut accounts = keeper_authority_accounts(&params);
+    accounts.extend([
+        AccountMeta::writable(params.orderbook),
+        AccountMeta::writable(params.trader_account),
+    ]);
+    push_trader_index_accounts(
+        &mut accounts,
+        &params.global_trader_index,
+        &params.active_trader_buffer,
+    );
+    accounts.push(AccountMeta::writable(get_conditional_orders_address(
+        &params.trader_account,
+    )?));
+    Ok(Instruction {
+        program_id: *PHOENIX_PROGRAM_ID,
+        accounts,
+        data: crate::PhoenixInstruction::PingConditionalOrders
+            .discriminant()
+            .to_vec(),
+    })
+}
+
 const MAX_CONDITIONAL_ORDER_INDEX: u8 = 191;
 
 /// Trigger parameters for a conditional order leg.
@@ -1144,6 +1325,31 @@ mod tests {
             result,
             Err(PhoenixIxError::InvalidConditionalOrderIndex)
         ));
+    }
+
+    #[test]
+    fn execute_conditional_orders_rejects_reserved_zero_and_out_of_range_indices() {
+        let accounts = ConditionalOrderKeeperAccounts::builder()
+            .signer(Pubkey::new_unique())
+            .market_authority(Pubkey::new_unique())
+            .trader_account(Pubkey::new_unique())
+            .perp_asset_map(Pubkey::new_unique())
+            .orderbook(Pubkey::new_unique())
+            .global_trader_index(vec![Pubkey::new_unique()])
+            .active_trader_buffer(vec![Pubkey::new_unique()])
+            .build()
+            .unwrap();
+
+        for index in [0, 192, u8::MAX] {
+            assert!(matches!(
+                create_execute_conditional_orders_ix(accounts.clone(), index, Direction::LessThan),
+                Err(PhoenixIxError::InvalidConditionalOrderIndex)
+            ));
+        }
+        for index in [1, 191] {
+            create_execute_conditional_orders_ix(accounts.clone(), index, Direction::LessThan)
+                .unwrap();
+        }
     }
 
     #[test]

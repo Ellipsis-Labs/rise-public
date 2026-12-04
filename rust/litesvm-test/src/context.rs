@@ -21,7 +21,8 @@ use solana_transaction::Transaction;
 
 use crate::fixture::{
     FixtureActor, FixtureMarket, FixtureMint, FixtureOraclePriceUpdate, FixturePrice,
-    SdkLocalnetFixture, decode_fixture_instruction, parse_pubkey, sdk_localnet_seed_bytes,
+    SdkLocalnetFixture, SdkLocalnetFixtureError, decode_fixture_instruction, parse_pubkey,
+    sdk_localnet_seed_bytes,
 };
 use crate::instructions::{flight_init_ix, oracle_price_update_data, spline_price_update_data};
 use crate::programs::{
@@ -31,6 +32,25 @@ use crate::programs::{
 
 const SPL_TOKEN_MINT_TO_DISCRIMINANT: u8 = 7;
 const FIXTURE_ORACLE_UPDATE_TIMESTAMP_BASE: u64 = 1_900_000_000;
+
+/// Errors configuring Flight in a local exchange.
+#[derive(Debug, thiserror::Error)]
+pub enum FlightSetupError {
+    #[error("Flight is initialized with a {actual} bps cap, but {requested} bps was requested")]
+    FeeCapMismatch { requested: u64, actual: u64 },
+    #[error("invalid Flight global state account")]
+    InvalidGlobalState,
+    #[error("fixture actor {0} does not exist")]
+    MissingActor(String),
+    #[error("fixture payer signer is not registered")]
+    MissingPayer,
+    #[error(transparent)]
+    Instruction(#[from] phoenix_rise_ix::PhoenixIxError),
+    #[error(transparent)]
+    Fixture(#[from] SdkLocalnetFixtureError),
+    #[error(transparent)]
+    Transaction(#[from] crate::transactions::LocalnetTransactionError),
+}
 
 /// Executable LiteSVM localnet fixture.
 ///
@@ -53,9 +73,20 @@ pub struct SdkLocalnetContext {
     signers_by_seed: HashMap<String, Keypair>,
     signer_seed_by_pubkey: HashMap<Pubkey, String>,
     oracle_update_sequence: u64,
+    pub(crate) maker_liquidity: HashMap<String, crate::liquidity::MakerLiquidity>,
+    pub(crate) maker_profiles: HashMap<String, crate::liquidity::MakerLiquidity>,
+    pub(crate) removed_splines: HashSet<String>,
 }
 
 impl SdkLocalnetContext {
+    pub(crate) fn registered_signer_pubkey(&self, seed: &str) -> Option<Pubkey> {
+        self.signers_by_seed.get(seed).map(Signer::pubkey)
+    }
+
+    pub(crate) fn has_signer(&self, pubkey: &Pubkey) -> bool {
+        self.signer_seed_by_pubkey.contains_key(pubkey)
+    }
+
     /// Build a context with only the protocol programs from `program_paths`.
     pub fn new(fixture: SdkLocalnetFixture, program_paths: SdkLocalnetProgramPaths) -> Self {
         Self::new_with_programs(fixture, program_paths, [])
@@ -146,6 +177,9 @@ impl SdkLocalnetContext {
             signers_by_seed,
             signer_seed_by_pubkey,
             oracle_update_sequence: 1,
+            maker_liquidity: HashMap::new(),
+            maker_profiles: HashMap::new(),
+            removed_splines: HashSet::new(),
         }
     }
 
@@ -171,6 +205,7 @@ impl SdkLocalnetContext {
         for transaction in self.fixture.setup_transactions.clone() {
             self.send_fixture_transaction(&transaction.name);
         }
+        self.track_fixture_maker_levels();
     }
 
     /// Add a deterministic signer that was not part of the fixture JSON.
@@ -190,33 +225,71 @@ impl SdkLocalnetContext {
         pubkey
     }
 
-    /// Initialize Flight global state if the Flight program is loaded.
+    /// Initialize Flight, or verify that its existing fee cap matches.
+    /// Panics on setup errors; use [`Self::try_init_flight`] for typed errors.
     pub fn init_flight(&mut self, max_fee_cap_bps: u64) {
-        let global_state = phoenix_rise_ix::flight::get_flight_global_state_address().unwrap();
-        if self.svm.get_account(&global_state).is_some() {
-            return;
+        self.try_init_flight(max_fee_cap_bps)
+            .unwrap_or_else(|error| panic!("flight-init failed: {error}"));
+    }
+
+    /// Initialize Flight, rejecting a requested cap that differs from live
+    /// state.
+    pub fn try_init_flight(&mut self, max_fee_cap_bps: u64) -> Result<(), FlightSetupError> {
+        let global_state = phoenix_rise_ix::flight::get_flight_global_state_address()?;
+        if let Some(account) = self.svm.get_account(&global_state) {
+            // Flight's stable account prefix is discriminant + three pubkeys +
+            // cap.
+            if account.owner != phoenix_rise_ix::flight::FLIGHT_PROGRAM_ID
+                || account.data.len() < 112
+                || account.data[..8]
+                    != phoenix_rise_ix::flight::flight_global_state_account_discriminant()
+                || account.data[8..40]
+                    != parse_pubkey(&self.fixture.programs.phoenix_eternal)?.to_bytes()
+            {
+                return Err(FlightSetupError::InvalidGlobalState);
+            }
+            let cap_bytes = account.data[104..112]
+                .try_into()
+                .map_err(|_| FlightSetupError::InvalidGlobalState)?;
+            let actual = u64::from_le_bytes(cap_bytes);
+            if actual != max_fee_cap_bps {
+                return Err(FlightSetupError::FeeCapMismatch {
+                    requested: max_fee_cap_bps,
+                    actual,
+                });
+            }
+            return Ok(());
         }
-        self.send_instructions(
-            vec![flight_init_ix(self.signer_pubkey("payer"), max_fee_cap_bps)],
-            "payer",
-            "flight-init",
-        );
+        let payer = self
+            .registered_signer_pubkey("payer")
+            .ok_or(FlightSetupError::MissingPayer)?;
+        self.try_send_as(vec![flight_init_ix(payer, max_fee_cap_bps)], "payer")?;
+        Ok(())
     }
 
     /// Register a fixture actor as a Flight builder.
     pub fn register_flight_builder(&mut self, builder: &FixtureActor, fee_bps: u64) {
+        self.try_register_flight_builder(builder, fee_bps)
+            .unwrap_or_else(|error| panic!("flight-register-builder failed: {error}"));
+    }
+
+    /// Register a builder, preserving Flight's on-chain fee-cap errors.
+    pub fn try_register_flight_builder(
+        &mut self,
+        builder: &FixtureActor,
+        fee_bps: u64,
+    ) -> Result<(), FlightSetupError> {
         let ix = phoenix_rise_ix::flight::create_register_builder_ix(
             phoenix_rise_ix::flight::RegisterBuilderParams::builder()
-                .trader_authority(parse_pubkey(&builder.pubkey).unwrap())
-                .trader_account(parse_pubkey(&builder.trader_account).unwrap())
+                .trader_authority(parse_pubkey(&builder.pubkey)?)
+                .trader_account(parse_pubkey(&builder.trader_account)?)
                 .subaccount_index(builder.subaccount_index)
                 .fee_bps(fee_bps)
-                .build()
-                .unwrap(),
-        )
-        .unwrap()
+                .build()?,
+        )?
         .into();
-        self.send_instructions(vec![ix], &builder.seed, "flight-register-builder");
+        self.try_send(vec![ix], builder)?;
+        Ok(())
     }
 
     /// Initialize Flight and register a fixture actor as a builder.
@@ -226,25 +299,37 @@ impl SdkLocalnetContext {
         max_fee_cap_bps: u64,
         fee_bps: u64,
     ) -> FixtureActor {
-        self.init_flight(max_fee_cap_bps);
-        let actor = self.actor(actor_name);
-        self.register_flight_builder(&actor, fee_bps);
-        actor
+        self.try_setup_flight_builder(actor_name, max_fee_cap_bps, fee_bps)
+            .unwrap_or_else(|error| panic!("flight-setup-builder failed: {error}"))
     }
 
-    /// Move both oracle and spline prices for one market.
-    ///
-    /// This is the usual helper for PnL and liquidation-style tests. It updates
-    /// mark and spot oracle prices through `priceOracle`, then updates the
-    /// market spline through `splineTrader`. It does not reseed maker orderbook
-    /// levels; replay `orderbookPlaceLevels` if the test needs fresh liquidity
-    /// around the original fixture prices.
+    /// Initialize Flight and register an actor, checking the live global fee
+    /// cap.
+    pub fn try_setup_flight_builder(
+        &mut self,
+        actor_name: &str,
+        max_fee_cap_bps: u64,
+        fee_bps: u64,
+    ) -> Result<FixtureActor, FlightSetupError> {
+        self.try_init_flight(max_fee_cap_bps)?;
+        let actor = self
+            .fixture
+            .actors
+            .iter()
+            .find(|actor| actor.name == actor_name)
+            .cloned()
+            .ok_or_else(|| FlightSetupError::MissingActor(actor_name.into()))?;
+        self.try_register_flight_builder(&actor, fee_bps)?;
+        Ok(actor)
+    }
+
+    /// Move oracle mark/spot and spline prices without changing maker levels.
+    /// Use [`Self::set_mark_price`] to also re-center managed maker orders.
     pub fn move_market_price_usd(&mut self, symbol: &str, price_usd: f64) {
         let price = FixturePrice::from_usd(price_usd);
         let quote_decimals = self.fixture_mint("fakeUsdc").decimals;
         let market = self.market(symbol);
         let price_ticks = market.price_to_ticks(price, quote_decimals);
-
         self.update_oracle_prices(&[FixtureOraclePriceUpdate::mark_and_spot(symbol, price)]);
         self.update_spline_price_ticks(symbol, price_ticks);
     }
@@ -356,7 +441,11 @@ impl SdkLocalnetContext {
         }
     }
 
-    fn fixture_instruction(&self, transaction_name: &str, instruction_name: &str) -> Instruction {
+    pub(crate) fn fixture_instruction(
+        &self,
+        transaction_name: &str,
+        instruction_name: &str,
+    ) -> Instruction {
         let transaction = self
             .fixture
             .setup_transactions
@@ -374,7 +463,7 @@ impl SdkLocalnetContext {
         decode_fixture_instruction(instruction).unwrap()
     }
 
-    fn next_fixture_oracle_update_timestamp(&mut self) -> u64 {
+    pub(crate) fn next_fixture_oracle_update_timestamp(&mut self) -> u64 {
         let timestamp = FIXTURE_ORACLE_UPDATE_TIMESTAMP_BASE + self.oracle_update_sequence;
         self.oracle_update_sequence += 1;
         timestamp
