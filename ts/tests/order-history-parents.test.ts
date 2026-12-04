@@ -3,6 +3,7 @@ import {
   PhoenixHttpClient,
   OrganizedOrderHistoryV2ResponseSchema,
   OrderHistoryV2ResponseSchema,
+  TwapChildOrdersResponseSchema,
   type OrganizedOrderHistoryV2Response,
   type OrderHistoryV2Request,
   type OrderHistoryV2Response,
@@ -49,7 +50,7 @@ describe("parent order history contract", () => {
       placedAt: null,
       terminalAt: "2026-10-06T14:05:00Z",
       sortKey: "ohp1:1791295500000000:450000000:3:4:5:1",
-      children: [],
+      childOrdersExecuted: 0,
     };
     expect(
       OrganizedOrderHistoryV2ResponseSchema.parse({
@@ -95,7 +96,7 @@ const parent = {
   placedAt: null,
   terminalAt: "2026-10-06T14:05:00Z",
   sortKey: "ohp1:1791295500000000:450000000:3:4:5:1",
-  children: [],
+  childOrdersExecuted: 3,
 };
 const ordinary = {
   userId: 1,
@@ -168,6 +169,37 @@ describe("history transport boundaries", () => {
     expect(urls[1]?.searchParams.has("organize_twap_orders")).toBe(false);
     expect(flat.data).toHaveLength(1);
   });
+  it("requests one parent's children by its ID and cursor", async () => {
+    const urls: URL[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        urls.push(new URL(String(input)));
+        return new Response(
+          JSON.stringify({
+            data: [ordinary],
+            nextCursor: null,
+            hasMore: false,
+          }),
+          { headers: { "content-type": "application/json" } }
+        );
+      })
+    );
+    const client = new PhoenixHttpClient({ apiUrl: "https://example.com" });
+    const page = await client
+      .orders()
+      .getTwapChildOrders("twap:100:0:0", { limit: 1, cursor: "tco1-opaque" });
+    expect(decodeURIComponent(urls[0]?.pathname ?? "")).toBe(
+      "/v1/twap-orders/twap:100:0:0/children"
+    );
+    expect(urls[0]?.searchParams.get("limit")).toBe("1");
+    expect(urls[0]?.searchParams.get("cursor")).toBe("tco1-opaque");
+    expect(page).toMatchObject({
+      data: [ordinary],
+      nextCursor: null,
+      hasMore: false,
+    });
+  });
   it("retains REST child attribution without requiring an ID for suppression", () => {
     for (const metadata of [
       { parentOrderType: "twap" },
@@ -180,7 +212,7 @@ describe("history transport boundaries", () => {
       expect(parsed.data[0]).toMatchObject(metadata);
     }
   });
-  it("retains existing order items under organized parents and standalone orders", () => {
+  it("pages a parent's children apart from organized history", () => {
     const child = {
       ...ordinary,
       parentOrderId: parent.parentOrderId,
@@ -194,10 +226,7 @@ describe("history transport boundaries", () => {
       },
     };
     const parsed = OrganizedOrderHistoryV2ResponseSchema.parse({
-      data: {
-        twapOrders: [{ ...parent, children: [child] }],
-        singleOrders: [ordinary],
-      },
+      data: { twapOrders: [parent], singleOrders: [ordinary] },
       prevCursor: "newer",
       nextCursor: "older",
       hasMore: true,
@@ -206,12 +235,18 @@ describe("history transport boundaries", () => {
       nChildOrders: 10,
       nDustOrders: 1,
       cooldownSlots: 60,
-      children: [child],
+      childOrdersExecuted: 3,
     });
+    expect(parsed.data.twapOrders[0]).not.toHaveProperty("children");
     expect(parsed.data.singleOrders[0]).toMatchObject(ordinary);
-    expect(parsed).toMatchObject({
-      prevCursor: "newer",
-      nextCursor: "older",
+    const page = TwapChildOrdersResponseSchema.parse({
+      data: [child],
+      nextCursor: "tco1-opaque",
+      hasMore: true,
+    });
+    expect(page).toMatchObject({
+      data: [child],
+      nextCursor: "tco1-opaque",
       hasMore: true,
     });
     for (const invalid of [
@@ -219,13 +254,7 @@ describe("history transport boundaries", () => {
       { ...child, parentOrderType: "unknown" },
     ]) {
       expect(() =>
-        OrganizedOrderHistoryV2ResponseSchema.parse({
-          data: {
-            twapOrders: [{ ...parent, children: [invalid] }],
-            singleOrders: [],
-          },
-          hasMore: false,
-        })
+        TwapChildOrdersResponseSchema.parse({ data: [invalid], hasMore: false })
       ).toThrow();
     }
   });

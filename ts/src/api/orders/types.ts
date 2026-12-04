@@ -909,9 +909,24 @@ export interface TwapParentOrderHistoryItem {
   filledBaseQty: string | null;
   filledQuoteQty: string | null;
   placedAt: string | null;
+  /** Position in history: the last child execution, or the placement when none executed. */
   terminalAt: string;
   sortKey: string;
-  children: OrderHistoryV2Item[];
+  /** Successful child executions, including dust executions. */
+  childOrdersExecuted: number;
+}
+
+export interface TwapChildOrdersRequest {
+  limit: number;
+  /** Opaque cursor from the previous page of the same TWAP. */
+  cursor?: string;
+}
+
+/** A TWAP's child orders in execution order. */
+export interface TwapChildOrdersResponse {
+  data: OrderHistoryV2Item[];
+  nextCursor: string | null;
+  hasMore: boolean;
 }
 
 const OrderHistorySortKeyPattern = /^ohp1:-?\d+:\d+:\d+:\d+:\d+:[01]$/;
@@ -1073,7 +1088,7 @@ export const TwapParentOrderHistoryItemSchema: z.ZodType<TwapParentOrderHistoryI
     placedAt: z.iso.datetime({ offset: true }).nullable(),
     terminalAt: z.iso.datetime({ offset: true }),
     sortKey: OrderHistorySortKeySchema,
-    children: z.array(OrderHistoryV2ItemSchema),
+    childOrdersExecuted: z.number().int().nonnegative(),
   });
 
 export const OrganizedOrderHistoryV2DataSchema: z.ZodType<OrganizedOrderHistoryV2Data> =
@@ -1104,6 +1119,17 @@ export const OrderHistoryV2ResponseSchema: z.ZodType<OrderHistoryV2Response> =
 export const OrganizedOrderHistoryV2ResponseSchema: z.ZodType<OrganizedOrderHistoryV2Response> =
   OrderHistoryPaginationSchema.extend({
     data: OrganizedOrderHistoryV2DataSchema,
+  });
+
+export const TwapChildOrdersResponseSchema: z.ZodType<TwapChildOrdersResponse> =
+  z.object({
+    data: z.array(OrderHistoryV2ItemSchema),
+    nextCursor: z
+      .string()
+      .nullable()
+      .optional()
+      .transform((cursor) => cursor ?? null),
+    hasMore: z.boolean(),
   });
 
 // ============================================================================
