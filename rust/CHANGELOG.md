@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.16.0 - 2026-12-04
+
+Source Phoenix commit: `f3de1f00c2e55630174dd387f4e93411a604f20f`
+
+### Summary
+
+- Rust `0.16.0` adds `RiskFactorsUpdated` to `types::exchange_ws::ExchangeMarketParameterUpdate`. It carries maintenance, backstop and high-risk thresholds in basis points as `[u16; 3]`. The `api` exchange cache applies it to the market's `risk_factors`. It also emits a new `ExchangeCacheMarketChangeKind::RiskFactors` market-updated event.
+- `types::collateral::CollateralEventV2` gains `value_usd: Option<f64>`. It is the signed event-time USD value of a deposit or withdrawal. It is `None` for unpriced flows, other event categories, or older responses. The `CollateralTotalsResponse` docs now describe how spot and quote flows are valued.
+- `types::trader_http::OrderStatus::Open` now also deserializes from `"active"`, the value the order history endpoint reports. The legacy order history client can therefore decode open orders.
+- Exchange delta websocket messages now decode camelCase field names for `ExchangeDeltaOp` and `ExchangeMarketParameterUpdate` variants, such as `previousBits` and `newBps`. The shared version is bumped to `0.16.0` across all Rise crates.
+
+### Breaking Changes
+
+- Adding the `RiskFactorsUpdated` variant to `ExchangeMarketParameterUpdate` and the `RiskFactors` variant to `ExchangeCacheMarketChangeKind` can break downstream code. This applies to exhaustive `match` expressions, unless the enums are `#[non_exhaustive]`, which the diff does not show.
+- Adding the public `value_usd` field to `CollateralEventV2` breaks code that builds the struct with a literal or exhaustively destructures it.
+- Variant fields in `ExchangeDeltaOp` and `ExchangeMarketParameterUpdate` now serialize and deserialize as camelCase. Snake_case payloads such as `previous_bits` no longer decode. Serializing these types now emits camelCase keys, so any consumer that reads or stores the old snake_case output must be updated.
+
+### Consumer Notes
+
+- Handle `RiskFactorsUpdated` and `ExchangeCacheMarketChangeKind::RiskFactors` in any match on these enums. Initialize `value_usd` wherever `CollateralEventV2` is constructed, for example in test fixtures.
+- Check that any recorded or mocked exchange delta payloads use camelCase field names before upgrading.
+- `value_usd` can be negative for withdrawals and `Some(0.0)` for a zero value, so treat `None` as "unavailable" rather than zero.
+
 ## v0.15.0 - 2026-12-02
 
 Source Phoenix commit: `850c3e149b98461d5d2a7acf9aabd7801874bd94`

@@ -37,6 +37,7 @@ pub enum ExchangeCacheMarketChangeKind {
     MarkPriceParameters,
     OpenInterestCap,
     MaxLiquidationSize,
+    RiskFactors,
     UpnlRiskFactor,
     UpnlRiskFactorForWithdrawals,
     FundingParameters,
@@ -713,6 +714,16 @@ fn apply_market_parameter_update(
         ExchangeMarketParameterUpdate::MaxLiquidationSizeUpdated { new_base_lots, .. } => {
             market.max_liquidation_size_base_lots = *new_base_lots;
         }
+        ExchangeMarketParameterUpdate::RiskFactorsUpdated { new_bps, .. } => {
+            let [maintenance, backstop, high_risk] = *new_bps;
+            let risk_factors = &mut market.risk_factors;
+            risk_factors.maintenance = basis_points_to_percent(maintenance);
+            risk_factors.maintenance_bps = Some(maintenance);
+            risk_factors.backstop = basis_points_to_percent(backstop);
+            risk_factors.backstop_bps = Some(backstop);
+            risk_factors.high_risk = basis_points_to_percent(high_risk);
+            risk_factors.high_risk_bps = Some(high_risk);
+        }
         ExchangeMarketParameterUpdate::UpnlRiskFactorUpdated { new, new_bps, .. } => {
             market.risk_factors.upnl = *new;
             market.risk_factors.upnl_bps = (*new_bps).or_else(|| percent_to_basis_points(*new));
@@ -752,6 +763,10 @@ fn percent_to_basis_points(value: f64) -> Option<u16> {
     Some(bps.round() as u16)
 }
 
+fn basis_points_to_percent(bps: u16) -> f64 {
+    f64::from(bps) / 100.0
+}
+
 fn market_change_kind(
     update: &ExchangeMarketParameterUpdate,
 ) -> Option<ExchangeCacheMarketChangeKind> {
@@ -773,6 +788,9 @@ fn market_change_kind(
         }
         ExchangeMarketParameterUpdate::MaxLiquidationSizeUpdated { .. } => {
             Some(ExchangeCacheMarketChangeKind::MaxLiquidationSize)
+        }
+        ExchangeMarketParameterUpdate::RiskFactorsUpdated { .. } => {
+            Some(ExchangeCacheMarketChangeKind::RiskFactors)
         }
         ExchangeMarketParameterUpdate::UpnlRiskFactorUpdated { .. } => {
             Some(ExchangeCacheMarketChangeKind::UpnlRiskFactor)
@@ -1232,6 +1250,37 @@ pub(super) mod tests {
             display_name_events.get(1),
             Some(ExchangeCacheEvent::MarketUpdated {
                 change: ExchangeCacheMarketChangeKind::DisplayName,
+                ..
+            })
+        ));
+
+        let mut risk_factors_delta = build_open_interest_cap_delta(14, 7_500);
+        risk_factors_delta.ops = vec![
+            serde_json::from_value(serde_json::json!({
+                "kind": "marketParameterUpdated",
+                "symbol": "SOL-PERP",
+                "update": {
+                    "kind": "riskFactorsUpdated",
+                    "previousBps": [5_000, 4_000, 3_000],
+                    "newBps": [625, 450, 1_250]
+                }
+            }))
+            .expect("risk factors op should deserialize"),
+        ];
+        let risk_factors_events = cache
+            .apply_delta(&risk_factors_delta)
+            .expect("risk factors delta should apply");
+        let risk_factors = &cache.market("sol-perp").expect("market").risk_factors;
+        assert_eq!(risk_factors.maintenance, 6.25);
+        assert_eq!(risk_factors.maintenance_bps, Some(625));
+        assert_eq!(risk_factors.backstop, 4.5);
+        assert_eq!(risk_factors.backstop_bps, Some(450));
+        assert_eq!(risk_factors.high_risk, 12.5);
+        assert_eq!(risk_factors.high_risk_bps, Some(1_250));
+        assert!(matches!(
+            risk_factors_events.get(1),
+            Some(ExchangeCacheEvent::MarketUpdated {
+                change: ExchangeCacheMarketChangeKind::RiskFactors,
                 ..
             })
         ));
