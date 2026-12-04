@@ -3,6 +3,24 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.12.3 - 2026-12-04
+
+Source Phoenix commit: `4943d19080aef87810a41d4eb70445603e612883`
+
+### Summary
+
+- Fixed `getArenaAddresses` so overflow arena PDAs are derived using a little-endian `u16` index seed instead of a single-byte seed.
+- Arena indices of 256 and above now resolve to the correct addresses. Previously the index was truncated to one byte, which produced wrong PDAs for these values.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- Addresses for indices 0–255 are encoded as two bytes (`[n, 0]`) rather than one (`[n]`). Because of this, `getArenaAddresses` returns different PDAs for those indices than before. Check any cached or hard-coded arena addresses (for example `global_trader_index` and `active_trader_buffer`) against the new output.
+- Upgrade to `@ellipsis-labs/rise` 0.12.3 if you derive arena addresses for overflow indices.
+
 ## v0.12.2 - 2026-12-04
 
 Source Phoenix commit: `f3de1f00c2e55630174dd387f4e93411a604f20f`
