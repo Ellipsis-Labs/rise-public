@@ -83,6 +83,7 @@ pub const fn sha2_const(input: &[u8]) -> u64 {
     ])
 }
 
+pub mod admin;
 pub mod cancel_orders;
 pub mod cancel_stop_loss;
 pub mod claim_fees;

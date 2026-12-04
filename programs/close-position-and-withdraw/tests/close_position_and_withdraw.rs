@@ -115,7 +115,7 @@ fn close_position_and_withdraw_program_executes_fixture_flows() {
         diff_actor.phoenix_deposit_atoms as i64 - open_taker_fee as i64,
         "opening market order should deduct the expected Phoenix taker fee"
     );
-    context.move_market_price_usd("BTC", 99_500.0);
+    context.move_market_price_usd("BTC", BTC_CLOSE_PRICE_USD);
     let diff_asset = hawkeye_asset(&mut context, &diff_actor);
     assert_ne!(
         diff_asset.base_lots, 0,

@@ -1,6 +1,7 @@
 use phoenix_rise_ix::types::{IsolatedCollateralFlow, Side};
 use phoenix_rise_types::order_history_v2::{
     OrderHistoryV2QueryParams, OrderHistoryV2Response, OrganizedOrderHistoryV2Response,
+    TwapChildOrdersQueryParams, TwapChildOrdersResponse,
 };
 use phoenix_rise_types::prelude::{
     ApiInstructionResponse, CancelConditionalOrderRequest, CancelStopLossOrderRequest,
@@ -125,6 +126,21 @@ impl OrdersClient<'_> {
             true,
         )
         .await
+    }
+
+    /// Fetch one page of a TWAP's child orders, in execution order, by the
+    /// `parentOrderId` of its organized history entry.
+    pub async fn get_twap_child_orders(
+        &self,
+        parent_order_id: &str,
+        params: TwapChildOrdersQueryParams,
+    ) -> Result<TwapChildOrdersResponse, PhoenixHttpError> {
+        self.http
+            .get_json_with_query(
+                &format!("/v1/twap-orders/{parent_order_id}/children"),
+                &params,
+            )
+            .await
     }
 
     async fn get_order_history_v2_internal<T: DeserializeOwned>(

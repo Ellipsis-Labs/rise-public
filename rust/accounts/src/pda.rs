@@ -2,6 +2,23 @@
 
 use solana_pubkey::Pubkey;
 
+/// Derives a trader PDA for an authority, PDA index, and subaccount index.
+///
+/// Seeds: `["trader", authority, &[pda_index, subaccount_index]]`.
+pub fn derive_trader_address(
+    program_id: &Pubkey,
+    authority: &Pubkey,
+    pda_index: u8,
+    subaccount_index: u8,
+) -> Pubkey {
+    let pda_schema = [pda_index, subaccount_index];
+    let (pda, _bump) = Pubkey::find_program_address(
+        &[b"trader", authority.as_ref(), pda_schema.as_ref()],
+        program_id,
+    );
+    pda
+}
+
 /// Derives a global trader index account. Index zero is the header account;
 /// subsequent indices identify overflow arenas.
 pub fn derive_global_trader_index_address(program_id: &Pubkey, index: u16) -> Pubkey {
@@ -102,6 +119,14 @@ mod tests {
         let market = Pubkey::new_unique();
         let mint = Pubkey::new_unique();
 
+        assert_eq!(
+            derive_trader_address(&program_id, &authority, 0, 0),
+            derive_trader_address(&program_id, &authority, 0, 0)
+        );
+        assert_ne!(
+            derive_trader_address(&program_id, &authority, 0, 0),
+            derive_trader_address(&program_id, &authority, 0, 1)
+        );
         assert_eq!(
             derive_stop_loss_address(&program_id, &trader, 1),
             derive_stop_loss_address(&program_id, &trader, 1)

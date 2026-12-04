@@ -22,6 +22,46 @@ documentation lives at [docs.phoenix.trade](https://docs.phoenix.trade/).
 PDA helpers are always enabled. On-chain builds use Solana's program-address
 syscall; off-chain builds use `solana-pubkey` curve derivation.
 
+## Exchange administration
+
+`admin::ExchangeAdminBuilder` builds typed exchange administration instructions
+from an authority and explicit account addresses. Each instruction requires the
+appropriate exchange authority to sign. Consumer tests can use these APIs with
+the admin signers supplied by the LiteSVM harness.
+Use it to initialize an exchange, add markets, change market status and fees,
+configure leverage and risk, and set withdrawal parameters. It also provides
+explicit permission, trader fee multiplier, and commodity-session controls. Each method
+returns an instruction that you can combine with other setup instructions or
+submit after initialization.
+
+```rust
+use phoenix_rise_ix::admin::{ConfigError, ExchangeAdminBuilder};
+use phoenix_rise_ix::types::Instruction;
+use solana_pubkey::Pubkey;
+
+fn isolate_sol_market(
+    authority: Pubkey,
+    perp_asset_map: Pubkey,
+) -> Result<Instruction, ConfigError> {
+    ExchangeAdminBuilder::new(authority)
+        .update_isolated_only(perp_asset_map, "SOL", true)
+}
+```
+
+`ExchangeAdminBuilder::with_addresses(...)` selects explicit program, log,
+and global configuration addresses. These builders construct instructions;
+the program still validates the signer and configuration when they execute.
+For account creation, deterministic test signers, and LiteSVM setup, use
+[`phoenix-rise-litesvm-test`](../litesvm-test/README.md).
+
+## Discriminant compatibility
+
+Instruction and account discriminant enums are `#[non_exhaustive]` as of 0.17.
+Downstream matches need a wildcard arm. `ALL` is a `&'static [Self]`; use
+`ALL.iter().copied()` when values are needed. New instruction/account variants
+can then be added without changing the type of this constant. Unknown numeric
+discriminants still return a decoding error.
+
 ## Native SOL deposits
 
 `native_sol::create_deposit_native_sol_ixs(payer, trader_wallet, lamports, sync_params)`

@@ -19,19 +19,27 @@ repository = { workspace = true }
 rust-version = { workspace = true }
 version = { workspace = true }
 
+[package.metadata.workspace-lints]
+feature-exceptions = ["phoenix-rise-core"]
+
 [dependencies]
 base64                   = { workspace = true }
 borsh                    = { workspace = true }
 litesvm                  = { workspace = true }
+phoenix-rise-accounts    = { workspace = true }
 phoenix-rise-api         = { workspace = true }
+phoenix-rise-core        = { workspace = true, features = ["events"] }
+phoenix-rise-events      = { workspace = true }
 phoenix-rise-ix          = { workspace = true, features = ["accounts", "solana"] }
 phoenix-rise-math        = { workspace = true }
 serde                    = { workspace = true }
 serde_json               = { workspace = true }
 sha2                     = { workspace = true }
+solana-clock             = { workspace = true }
 solana-commitment-config = { workspace = true }
 solana-instruction       = { workspace = true }
 solana-keypair           = { workspace = true }
+solana-message           = { workspace = true }
 solana-pubkey            = { workspace = true }
 solana-rpc-client        = { workspace = true }
 solana-signature         = { workspace = true }

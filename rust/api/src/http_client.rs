@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use phoenix_rise_ix::types::{IsolatedCollateralFlow, Side};
 use phoenix_rise_types::order_history_v2::{
     OrderHistoryV2QueryParams, OrderHistoryV2Response, OrganizedOrderHistoryV2Response,
+    TwapChildOrdersQueryParams, TwapChildOrdersResponse,
 };
 use phoenix_rise_types::prelude::{
     ApiCandle, CancelStopLossOrderRequest, CandlesQueryParams, CandlesV2QueryParams,
@@ -1100,6 +1101,18 @@ impl PhoenixHttpClient {
     ) -> Result<OrganizedOrderHistoryV2Response, PhoenixHttpError> {
         self.orders()
             .get_trader_organized_order_history_v2(trader_pda, params)
+            .await
+    }
+
+    /// Fetch one page of a TWAP's child orders, in execution order, by the
+    /// `parentOrderId` of its organized history entry.
+    pub async fn get_twap_child_orders(
+        &self,
+        parent_order_id: &str,
+        params: TwapChildOrdersQueryParams,
+    ) -> Result<TwapChildOrdersResponse, PhoenixHttpError> {
+        self.orders()
+            .get_twap_child_orders(parent_order_id, params)
             .await
     }
 

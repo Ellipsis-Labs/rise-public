@@ -5,22 +5,19 @@ use core::fmt;
 use crate::sha2_const;
 
 macro_rules! define_phoenix_accounts {
-    (@count $($variant:ident),+) => {
-        <[()]>::len(&[$(define_phoenix_accounts!(@replace $variant)),+])
-    };
-    (@replace $variant:ident) => { () };
     ($( $variant:ident = $discriminator:literal => $snake:literal ),+ $(,)?) => {
         /// Phoenix account type discriminants.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         #[repr(u64)]
+        #[non_exhaustive]
         pub enum PhoenixAccount {
             $( $variant = sha2_const($discriminator), )+
         }
 
         impl PhoenixAccount {
             /// All canonical account types supported by this SDK.
-            pub const ALL: [Self; define_phoenix_accounts!(@count $($variant),+)] = [
+            pub const ALL: &'static [Self] = &[
                 $( Self::$variant, )+
             ];
 

@@ -427,7 +427,7 @@ fn trader_ready_helper_requires_market_deposit_and_withdraw() {
 fn phoenix_account_discriminants_round_trip() {
     let mut seen = HashSet::new();
 
-    for account in PhoenixAccount::ALL {
+    for &account in PhoenixAccount::ALL {
         assert!(
             seen.insert(account.tag()),
             "duplicate account tag for {account}"
@@ -458,7 +458,7 @@ fn phoenix_account_discriminants_round_trip() {
 fn phoenix_instruction_discriminants_round_trip() {
     let mut seen = HashSet::new();
 
-    for instruction in PhoenixInstruction::ALL {
+    for &instruction in PhoenixInstruction::ALL {
         assert!(
             seen.insert(instruction.tag()),
             "duplicate instruction tag for {instruction}"
@@ -479,7 +479,7 @@ fn phoenix_instruction_discriminants_round_trip() {
         );
     }
 
-    assert_eq!(PhoenixInstruction::ALL.len(), 116);
+    assert_eq!(PhoenixInstruction::ALL.len(), 117);
     assert_eq!(
         PhoenixInstruction::ReallocTrader.discriminant(),
         compute_discriminant("global:realloc_trader")

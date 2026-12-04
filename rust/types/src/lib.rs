@@ -127,7 +127,8 @@ pub mod prelude {
     pub use super::order_history_v2::{
         AggregatedTrades, CurrentOrderState, IntendedOrder, OrderHistoryV2Item,
         OrderHistoryV2QueryParams, OrderHistoryV2Response, OrganizedOrderHistoryV2Data,
-        OrganizedOrderHistoryV2Response, PlacedOrder, TwapParentOrderHistoryItem,
+        OrganizedOrderHistoryV2Response, PlacedOrder, TwapChildOrdersQueryParams,
+        TwapChildOrdersResponse, TwapParentOrderHistoryItem,
     };
     pub use super::position_history::{
         PositionCloseReason, PositionEvent, PositionEventKind, PositionEventsResponse,

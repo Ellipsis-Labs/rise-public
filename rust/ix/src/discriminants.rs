@@ -5,10 +5,6 @@ use core::fmt;
 use crate::sha2_const;
 
 macro_rules! define_instruction_discriminants {
-    (@count $($variant:ident),+) => {
-        <[()]>::len(&[$(define_instruction_discriminants!(@replace $variant)),+])
-    };
-    (@replace $variant:ident) => { () };
     (
         $(#[$enum_meta:meta])*
         $vis:vis enum $enum_name:ident {
@@ -24,6 +20,7 @@ macro_rules! define_instruction_discriminants {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         #[repr(u64)]
+        #[non_exhaustive]
         $vis enum $enum_name {
             $( $variant = sha2_const(concat!("global:", $snake).as_bytes()), )+
         }
@@ -31,7 +28,7 @@ macro_rules! define_instruction_discriminants {
         impl $enum_name {
             /// All canonical instructions supported by this SDK for this
             /// program.
-            pub const ALL: [Self; define_instruction_discriminants!(@count $($variant),+)] = [
+            pub const ALL: &'static [Self] = &[
                 $( Self::$variant, )+
             ];
 
@@ -147,10 +144,6 @@ macro_rules! define_instruction_discriminants {
 }
 
 macro_rules! define_account_discriminants {
-    (@count $($variant:ident),+) => {
-        <[()]>::len(&[$(define_account_discriminants!(@replace $variant)),+])
-    };
-    (@replace $variant:ident) => { () };
     (
         $(#[$enum_meta:meta])*
         $vis:vis enum $enum_name:ident {
@@ -161,13 +154,14 @@ macro_rules! define_account_discriminants {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         #[repr(u64)]
+        #[non_exhaustive]
         $vis enum $enum_name {
             $( $variant = sha2_const($discriminator), )+
         }
 
         impl $enum_name {
             /// All canonical accounts supported by this SDK for this program.
-            pub const ALL: [Self; define_account_discriminants!(@count $($variant),+)] = [
+            pub const ALL: &'static [Self] = &[
                 $( Self::$variant, )+
             ];
 
@@ -308,6 +302,7 @@ define_instruction_discriminants! {
         UpdateGlobalLiquidationFee => "update_global_liquidation_fee",
         UpdatePerpLiquidationMarginTolerance => "update_perp_liquidation_margin_tolerance",
         UpdatePerpMaxLiquidationSize => "update_perp_max_liquidation_size",
+        UpdatePerpRiskFactors => "update_perp_risk_factors",
         UpdatePerpOpenInterestCap => "update_perp_open_interest_cap",
         UpdatePerpUPnlRiskFactor => "update_perp_upnl_risk_factor",
         UpdatePerpUPnlRiskFactorForWithdrawals => "update_perp_upnl_risk_factor_for_withdrawals",

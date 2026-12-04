@@ -2230,6 +2230,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2486,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "phoenix-rise-accounts",
  "phoenix-rise-api",
@@ -2498,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-accounts"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "borsh",
  "bs58",
@@ -2512,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-api"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2550,12 +2560,13 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64",
  "bytemuck",
  "phoenix-rise-accounts",
  "phoenix-rise-api",
+ "phoenix-rise-events",
  "phoenix-rise-ix",
  "phoenix-rise-math",
  "solana-compute-budget-interface",
@@ -2570,8 +2581,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "phoenix-rise-events"
+version = "0.17.0"
+dependencies = [
+ "borsh",
+ "five8",
+ "phoenix-rise-math",
+ "thiserror 2.0.20",
+ "uuid",
+]
+
+[[package]]
 name = "phoenix-rise-ix"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -2587,20 +2609,25 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-litesvm-test"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64",
  "borsh",
  "litesvm",
+ "phoenix-rise-accounts",
  "phoenix-rise-api",
+ "phoenix-rise-core",
+ "phoenix-rise-events",
  "phoenix-rise-ix",
  "phoenix-rise-math",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "solana-clock",
  "solana-commitment-config",
  "solana-instruction",
  "solana-keypair",
+ "solana-message",
  "solana-pubkey 3.0.0",
  "solana-rpc-client",
  "solana-signature",
@@ -2611,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-math"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -2626,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-types"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "phoenix-rise-math",
@@ -5906,6 +5933,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf80a72845275afea99e7f2b434723d3bc7e38470fcd1c7ed39a599c73319a53"
 dependencies = [
  "js-sys",
+ "md-5",
  "wasm-bindgen",
 ]
 

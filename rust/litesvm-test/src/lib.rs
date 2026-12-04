@@ -6,6 +6,11 @@
 //! flow through Ember, initializes Phoenix markets, and exposes helpers for
 //! moving oracle and spline prices during tests.
 //!
+//! Use [`SdkLocalnetContext::builder`] to initialize an exchange with selected
+//! SOL/BTC markets, funded actors and spline liquidity. Add custom markets and
+//! configuration as needed. Read [`SdkLocalnetContext::metadata`] for a
+//! current snapshot of settings from the VM after configuration updates.
+//!
 //! The default fixture creates BTC, ETH, and SOL perpetual markets. Each market
 //! starts with matching mark and spot oracle prices, has a registered spline
 //! owner, and has deterministic maker orderbook levels owned by
@@ -20,19 +25,31 @@
 //! - SOL starts at 150.000 USD with maker bids at 149.5 and 149, and maker asks
 //!   at 150.5 and 151.
 //!
-//! Use [`SdkLocalnetContext::move_market_price_usd`] to move both the oracle
-//! and spline price for a market, [`SdkLocalnetContext::update_oracle_prices`]
-//! when a test needs oracle-only control, and
+//! Use [`SdkLocalnetContext::set_mark_price`] to atomically move the oracle,
+//! spline price, and managed maker liquidity for a market,
+//! [`SdkLocalnetContext::move_market_price_usd`] for the legacy unit-returning
+//! oracle-and-spline helper, [`SdkLocalnetContext::update_oracle_prices`] when
+//! a test needs oracle-only control, and
 //! [`SdkLocalnetContext::update_spline_price_ticks`] when a test needs to move
 //! spline state separately.
 
+pub mod builder;
+pub mod collateral;
+pub mod configuration;
 pub mod context;
 pub mod fixture;
+pub mod liquidity;
 pub mod programs;
+pub mod scenarios;
+pub mod trading;
+pub mod transactions;
 
 mod instructions;
 
-pub use context::SdkLocalnetContext;
+pub use builder::{SdkLocalnetBuildError, SdkLocalnetBuilder};
+pub use collateral::{CollateralConfig, CollateralError};
+pub use configuration::{CommodityMetadata, LocalnetConfigError, LocalnetMetadata};
+pub use context::{FlightSetupError, SdkLocalnetContext};
 pub use fixture::{
     DEFAULT_SDK_LOCALNET_FIXTURE_JSON, FixtureActor, FixtureAddresses, FixtureLiquidity,
     FixtureLiquidityLevel, FixtureMarket, FixtureMint, FixtureOraclePriceUpdate, FixturePrice,
@@ -41,6 +58,7 @@ pub use fixture::{
     decode_fixture_instruction, default_sdk_localnet_fixture, default_sdk_localnet_seed_bytes,
     parse_pubkey, parse_pubkeys, phoenix_metadata_from_fixture, sdk_localnet_seed_bytes,
 };
+pub use liquidity::{LocalnetLiquidityError, Maker, MakerLiquidity, SplineLiquidity};
 pub use programs::{
     DEFAULT_MAINNET_RPC_URL, EMBER_PROGRAM_ENV, ETERNAL_PROGRAM_ENV, FLICKER_PROGRAM_ENV,
     FLIGHT_PROGRAM_ENV, HAWKEYE_PROGRAM_ENV, PHOENIX_MAINNET_BPF_PROGRAM_CACHE_DIR_ENV,
@@ -49,3 +67,5 @@ pub use programs::{
     SdkLocalnetProgramPaths, find_sdk_localnet_program_paths, mainnet_bpf_program_cache_dir,
     mainnet_bpf_programs_enabled, sdk_localnet_vm_required,
 };
+pub use trading::{OrderOptions, OrderSize, TradingError};
+pub use transactions::{LocalnetTransactionError, SentTransaction};

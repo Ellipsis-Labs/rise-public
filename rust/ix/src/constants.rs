@@ -302,6 +302,19 @@ pub fn get_native_sol_authority_address() -> Result<Pubkey, PhoenixIxError> {
     derive_program_address(&[b"native_sol"], &phoenix_program_id())
 }
 
+/// Derives a trader PDA for an authority, PDA index, and subaccount index.
+///
+/// Seeds: `["trader", authority, &[pda_index, subaccount_index]]` against the
+/// configured Phoenix program ID.
+pub fn get_trader_address(authority: &Pubkey, pda_index: u8, subaccount_index: u8) -> Pubkey {
+    let pda_schema = [pda_index, subaccount_index];
+    Pubkey::find_program_address(
+        &[b"trader", authority.as_ref(), pda_schema.as_ref()],
+        &phoenix_program_id(),
+    )
+    .0
+}
+
 /// Derives the trader wallet PDA that owns a trader account's SPL spot
 /// collateral custody ATAs and signs the program's own token movements out of
 /// them.
@@ -441,6 +454,7 @@ mod tests {
                 "update_perp_max_liquidation_size",
             ),
             ("UpdatePerpOpenInterestCap", "update_perp_open_interest_cap"),
+            ("UpdatePerpRiskFactors", "update_perp_risk_factors"),
             ("UpdatePerpUPnlRiskFactor", "update_perp_upnl_risk_factor"),
             (
                 "UpdatePerpUPnlRiskFactorForWithdrawals",
@@ -525,7 +539,7 @@ mod tests {
             ("EnableFeature", "enable_feature"),
         ];
 
-        assert_eq!(ETERNAL_INSTRUCTIONS.len(), 94);
+        assert_eq!(ETERNAL_INSTRUCTIONS.len(), 95);
         for (instruction_name, snake_case_name) in ETERNAL_INSTRUCTIONS {
             let by_instruction_name = PhoenixInstruction::from_instruction_name(instruction_name)
                 .unwrap_or_else(|| panic!("missing {instruction_name}"));

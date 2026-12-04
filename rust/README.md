@@ -66,7 +66,8 @@ rust/
 - [`phoenix-rise-cli`](cli/README.md): CLI for HTTP API calls, websocket probes,
   RPC account deserialization, and PerpAssetMap metadata inspection
 - [`phoenix-rise-litesvm-test`](litesvm-test/README.md): LiteSVM fixture and
-  localnet helpers for testing Rise program integrations
+  configurable exchange builders for testing Rise program integrations;
+  supports custom markets and configuration updates alongside canonical fixtures
 
 ## Changelog
 
