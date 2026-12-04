@@ -3,6 +3,28 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.13.0 - 2026-12-04
+
+Source Phoenix commit: `3df2f9d9c5a028de2688d15b9d92b54d1dd702b1`
+
+```markdown
+### Summary
+
+- Added `getTwapChildOrders(parentOrderId, { limit, cursor? })` to the orders client. It fetches one page of a TWAP's child orders in execution order from `/v1/twap-orders/{parentOrderId}/children`.
+- Added the `TwapChildOrdersRequest` and `TwapChildOrdersResponse` types and the `TwapChildOrdersResponseSchema` schema. All three are exported from the public API schemas. The response is `{ data, nextCursor, hasMore }`, and a missing or null `nextCursor` is normalized to `null`.
+- TWAP parent entries in organized order history no longer embed `children`. They now carry `childOrdersExecuted`, a non-negative integer count of successful child executions, dust executions included.
+
+### Breaking Changes
+
+- `TwapParentOrderHistoryItem.children` and the matching `TwapParentOrderHistoryItemSchema` field are removed. Code that reads `children` from organized history will fail to compile. Parsing will also reject payloads that lack `childOrdersExecuted`.
+- `childOrdersExecuted` is now a required field on `TwapParentOrderHistoryItem`. Any code that builds or mocks these items must supply it.
+
+### Consumer Notes
+
+- To load a TWAP's children, take the `parentOrderId` from its organized history entry and call `orders().getTwapChildOrders(parentOrderId, { limit })`. Pass the returned `nextCursor` as `cursor` to get the next page. The cursor is opaque and only valid for the same TWAP.
+- `terminalAt` on a TWAP parent marks its position in history. It is the time of the last child execution, or the placement time if no child executed.
+```
+
 ## v0.12.3 - 2026-12-04
 
 Source Phoenix commit: `4943d19080aef87810a41d4eb70445603e612883`

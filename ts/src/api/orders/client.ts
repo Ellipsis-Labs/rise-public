@@ -15,6 +15,8 @@ import type {
   OrderHistoryV2Request,
   OrderHistoryV2Response,
   OrganizedOrderHistoryV2Response,
+  TwapChildOrdersRequest,
+  TwapChildOrdersResponse,
   PlaceIsolatedOrderEnhancedInstructionsResponse,
   PlaceIsolatedLimitOrderRequest,
   PlaceIsolatedLimitOrderWithConditionalsRequest,
@@ -30,6 +32,7 @@ import {
   OrderHistoryResponseSchema,
   OrderHistoryV2ResponseSchema,
   OrganizedOrderHistoryV2ResponseSchema,
+  TwapChildOrdersResponseSchema,
   PlaceIsolatedOrderEnhancedResponseSchema,
   PlaceIsolatedLimitOrderRequestSchema,
   PlaceIsolatedLimitOrderWithConditionalsRequestSchema,
@@ -203,6 +206,21 @@ export class V1OrdersClient {
       );
     }
     return get(this.http, endpoint, OrderHistoryV2ResponseSchema, options);
+  }
+
+  /** One page of a TWAP's child orders, in execution order, by the `parentOrderId` of its organized history entry. */
+  async getTwapChildOrders(
+    parentOrderId: string,
+    request: TwapChildOrdersRequest
+  ): Promise<TwapChildOrdersResponse> {
+    const params: Record<string, ParamValue> = { limit: request.limit };
+    if (request.cursor) params.cursor = request.cursor;
+    return get(
+      this.http,
+      `/v1/twap-orders/${encodeURIComponent(parentOrderId)}/children`,
+      TwapChildOrdersResponseSchema,
+      { params }
+    );
   }
 
   async cancelConditionalOrder(
