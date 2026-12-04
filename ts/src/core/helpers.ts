@@ -57,6 +57,7 @@ import {
   getProgramDerivedAddress,
   getStructDecoder,
   getU16Decoder,
+  getU16Encoder,
   getU32Codec,
   getU32Decoder,
   getU8Codec,
@@ -175,11 +176,12 @@ export const getArenaAddresses = async <
   pdaSeed: string,
   programAddress: PhoenixProgramAddress
 ): Promise<T> => {
+  const indexEncoder = getU16Encoder();
   const arenaAddresses = await Promise.all(
     arenaIndices.map(async (index) => {
       const [pda] = await getProgramDerivedAddress({
         programAddress,
-        seeds: [pdaSeed, new Uint8Array([index])],
+        seeds: [pdaSeed, indexEncoder.encode(index)],
       });
       return pda;
     })

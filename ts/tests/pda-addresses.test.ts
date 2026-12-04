@@ -3,6 +3,7 @@ import {
   PHOENIX_PROGRAM_ADDRESS,
   SPL_ATA_PROGRAM_ADDRESS,
   SPL_TOKEN_PROGRAM_ADDRESS,
+  getArenaAddresses,
   getEmberStateAddress,
   getEmberVaultAddress,
   getPhoenixEscrowAddress,
@@ -63,6 +64,26 @@ const derivePda = async (
 };
 
 describe("phoenix PDA helpers", () => {
+  it.each([
+    [
+      "global_trader_index",
+      "4UswZSTcY6CGu6tTLFzjG95CZqm2hp39US22uViiW5ob",
+      "9A4sNR4yXPN5LWDKKSfarJz9xvt5KAFXiTajFhzoEVAR",
+    ],
+    [
+      "active_trader_buffer",
+      "GdEPmjgrFJhJ6bUnYMgE6DEie7zonKDf4UQuaZ2TxChb",
+      "5uUyGLNX3Sx2B7UZLvus691uZD6aBdrQwgdtA4byEaBT",
+    ],
+  ])(
+    "derives %s overflow PDAs with little-endian u16 indices",
+    async (seed, first, at256) => {
+      await expect(
+        getArenaAddresses([1, 256], seed, PHOENIX_PROGRAM_ADDRESS)
+      ).resolves.toEqual([first, at256]);
+    }
+  );
+
   it("derives instruction PDAs from the supplied program id", async () => {
     const expectedLog = await derivePda(BETA_PROGRAM_ADDRESS, ["log"]);
     const expectedGlobal = await derivePda(BETA_PROGRAM_ADDRESS, ["global"]);
