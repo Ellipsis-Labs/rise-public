@@ -239,6 +239,27 @@ describe("V1CollateralClient collateral history v2", () => {
     ]);
   });
 
+  it("preserves signed, zero, and unavailable values alongside legacy events", async () => {
+    const data = [
+      { ...event, valueUsd: -31.25 },
+      { ...event, valueUsd: 0 },
+      { ...event, valueUsd: null },
+      event,
+    ];
+    const client = new V1CollateralClient(
+      transportWithResponse({ data, hasMore: false }, [])
+    );
+    const history = await client.getUserCollateralHistoryV2("user", {
+      limit: 4,
+    });
+    expect(history.data.map((row) => row.valueUsd)).toEqual([
+      -31.25,
+      0,
+      null,
+      undefined,
+    ]);
+  });
+
   it("rejects an unknown category", async () => {
     const client = new V1CollateralClient(
       transportWithResponse(

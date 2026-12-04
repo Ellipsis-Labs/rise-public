@@ -3,6 +3,25 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.12.2 - 2026-12-04
+
+Source Phoenix commit: `f3de1f00c2e55630174dd387f4e93411a604f20f`
+
+### Summary
+
+- Collateral history v2 events (`CollateralEventV2`) now include an optional `valueUsd` field. It holds the signed event-time USD value of deposits and withdrawals, rounded toward zero to whole quote lots ($0.000001 each).
+- `valueUsd` is `null` for unpriced flows and for other event categories. Older servers omit it, so it reads as `undefined`.
+- The README collateral history section now documents `valueUsd` and says lifetime totals report positive magnitudes for each direction.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- `valueUsd` is typed `number | null | undefined`. Handle all three cases, and don't treat `0` as missing.
+- Existing code that reads `CollateralEventV2` keeps compiling. The response schema accepts events with or without `valueUsd`.
+
 ## v0.12.1 - 2026-12-02
 
 Source Phoenix commit: `56d3f9fd32d55d6018d5990cebf90db4774045d2`

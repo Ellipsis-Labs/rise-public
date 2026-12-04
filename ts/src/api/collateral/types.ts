@@ -355,6 +355,9 @@ export interface CollateralEventV2 {
   category: CollateralEventCategory;
   /** Signed native units of the asset; outflows are negative. */
   amount: number;
+  /** Signed event-time USD value of a deposit or withdrawal. Null for unpriced
+   * flows and other categories. Older servers omit this field. */
+  valueUsd?: number | null;
   /** Balance after this event, native units of the asset. */
   balanceAfter: number;
   /** Uncounted native units beyond `amount`; zero for quote events. */
@@ -388,6 +391,7 @@ export const CollateralEventV2Schema: z.ZodType<CollateralEventV2> = z.object({
     "liquidation",
   ]),
   amount: nativeAmountSchema,
+  valueUsd: z.number().nullish(),
   balanceAfter: nativeAmountSchema,
   excess: nativeAmountSchema,
   signature: z.string().optional(),
