@@ -20,7 +20,9 @@ use crate::trader::TraderCapabilitiesView;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum OrderStatus {
-    /// Order is open and active on the book.
+    /// Order is open and active on the book. The order history endpoint
+    /// reports this status as `"active"`.
+    #[serde(alias = "active")]
     Open,
     /// Order was filled completely.
     Filled,

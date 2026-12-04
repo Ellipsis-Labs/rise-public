@@ -27,6 +27,9 @@ pub struct CollateralEventV2 {
     /// Signed amount in the asset's native units (outflows negative). The sign
     /// is the direction.
     pub amount: i64,
+    /// Signed event-time USD value of the deposited or withdrawn amount.
+    /// None for unpriced flows, other event categories, or older responses.
+    pub value_usd: Option<f64>,
     /// Balance after this event, native units of the asset.
     pub balance_after: i64,
     /// Uncounted native units beyond `amount` (spot only: clamped-off credit or
@@ -86,10 +89,8 @@ pub struct CollateralAssetTotals {
 }
 
 /// Lifetime deposit and withdrawal totals for a user across all subaccounts
-/// and collateral assets. Spot events are valued at the index price of their
-/// pricing market at event time; quote events are 1:1. Transfers, swaps and
-/// liquidations are excluded, matching the rows classified as `deposit` /
-/// `withdrawal` in the mixed collateral history.
+/// and collateral assets. Spot deposits and withdrawals use the linked market
+/// index or standalone oracle price at the event. Quote flows are valued 1:1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollateralTotalsResponse {
@@ -100,4 +101,29 @@ pub struct CollateralTotalsResponse {
     /// Per-asset breakdown; only assets with at least one deposit or
     /// withdrawal appear.
     pub assets: Vec<CollateralAssetTotals>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::CollateralEventV2;
+
+    #[test]
+    fn decodes_signed_zero_and_unavailable_values_alongside_legacy_events() {
+        let mut row = json!({
+            "slot": 10, "slotIndex": 1, "eventIndex": 2,
+            "traderPdaIndex": 0, "traderSubaccountIndex": 0,
+            "assetIndex": 4294901760_i64, "symbol": "SOL", "category": "withdrawal",
+            "amount": -250_000_000, "balanceAfter": 1_750_000_000, "excess": 0,
+            "timestamp": "2026-09-01T00:00:00Z"
+        });
+        let legacy: CollateralEventV2 = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(legacy.value_usd, None);
+        for expected in [Some(-31.25), Some(0.0), None] {
+            row["valueUsd"] = json!(expected);
+            let event: CollateralEventV2 = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(event.value_usd, expected);
+        }
+    }
 }

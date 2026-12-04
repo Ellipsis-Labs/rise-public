@@ -268,7 +268,11 @@ pub struct ExchangeDeltaMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ExchangeMarketParameterUpdate {
     CancelRiskFactorUpdated {
         previous: f64,
@@ -297,6 +301,12 @@ pub enum ExchangeMarketParameterUpdate {
     MaxLiquidationSizeUpdated {
         previous_base_lots: JsSafeU64,
         new_base_lots: JsSafeU64,
+    },
+    /// Risk tier thresholds `[maintenance, backstop, high_risk]` in basis
+    /// points.
+    RiskFactorsUpdated {
+        previous_bps: [u16; 3],
+        new_bps: [u16; 3],
     },
     UpnlRiskFactorUpdated {
         previous: f64,
@@ -335,7 +345,11 @@ pub enum ExchangeMarketParameterUpdate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ExchangeDeltaOp {
     ExchangeKeysUpdated {
         exchange: ExchangeStateSnapshot,
@@ -658,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn exchange_status_delta_defaults_missing_withdrawals_available_to_true() {
+    fn decodes_camel_case_delta_fields_and_defaults_missing_withdrawals_available() {
         let value = serde_json::json!({
             "channel": "exchange",
             "version": 1,
@@ -668,14 +682,25 @@ mod tests {
             "ops": [
                 {
                     "kind": "exchangeStatusChanged",
-                    "previous_bits": 128,
-                    "new_bits": 129,
-                    "previous_features": ["initialized"],
-                    "new_features": ["initialized", "active"],
-                    "enabled_features": ["active"],
-                    "disabled_features": [],
+                    "previousBits": 128,
+                    "newBits": 129,
+                    "previousFeatures": ["initialized"],
+                    "newFeatures": ["initialized", "active"],
+                    "enabledFeatures": ["active"],
+                    "disabledFeatures": [],
                     "active": true,
                     "gated": false
+                },
+                {
+                    "kind": "marketParameterUpdated",
+                    "symbol": "SOL-PERP",
+                    "update": {
+                        "kind": "cancelRiskFactorUpdated",
+                        "previous": 70.0,
+                        "new": 60.0,
+                        "previousBps": 7_000,
+                        "newBps": 6_000
+                    }
                 }
             ]
         });
@@ -684,19 +709,30 @@ mod tests {
 
         assert_eq!(
             decoded.ops,
-            vec![ExchangeDeltaOp::ExchangeStatusChanged {
-                previous_bits: 128,
-                new_bits: 129,
-                previous_features: vec!["initialized".to_string()],
-                new_features: vec!["initialized".to_string(), "active".to_string()],
-                enabled_features: vec!["active".to_string()],
-                disabled_features: Vec::new(),
-                previous_running_state: ExchangeRunningState::Unknown,
-                running_state: ExchangeRunningState::Unknown,
-                active: true,
-                gated: false,
-                withdrawals_available: true,
-            }]
+            vec![
+                ExchangeDeltaOp::ExchangeStatusChanged {
+                    previous_bits: 128,
+                    new_bits: 129,
+                    previous_features: vec!["initialized".to_string()],
+                    new_features: vec!["initialized".to_string(), "active".to_string()],
+                    enabled_features: vec!["active".to_string()],
+                    disabled_features: Vec::new(),
+                    previous_running_state: ExchangeRunningState::Unknown,
+                    running_state: ExchangeRunningState::Unknown,
+                    active: true,
+                    gated: false,
+                    withdrawals_available: true,
+                },
+                ExchangeDeltaOp::MarketParameterUpdated {
+                    symbol: "SOL-PERP".to_string(),
+                    update: ExchangeMarketParameterUpdate::CancelRiskFactorUpdated {
+                        previous: 70.0,
+                        new: 60.0,
+                        previous_bps: Some(7_000),
+                        new_bps: Some(6_000),
+                    },
+                },
+            ]
         );
     }
 

@@ -8,7 +8,7 @@ use axum::{Json, Router};
 use parking_lot::Mutex;
 use phoenix_rise::api::{PhoenixHttpClient, PhoenixHttpError};
 use phoenix_rise::types::order_history_v2::OrderHistoryV2QueryParams;
-use phoenix_rise::types::trader_http::OrderHistoryQueryParams;
+use phoenix_rise::types::trader_http::{OrderHistoryQueryParams, OrderStatus};
 use serde_json::{Value, json};
 use solana_pubkey::Pubkey;
 use tokio::net::TcpListener;
@@ -272,9 +272,18 @@ async fn organized_method_rejects_flat_response_instead_of_reporting_empty_histo
 
 #[tokio::test]
 async fn legacy_history_method_preserves_its_route_query_and_response() {
+    let open_order = json!({
+        "orderSequenceNumber": "42", "marketSymbol": "SOL", "status": "active",
+        "side": "bid", "isReduceOnly": false, "isStopLoss": false,
+        "isStopLossDirection": false, "isConditionalOrder": false,
+        "price": "150", "baseQty": "2", "remainingBaseQty": "1.5", "filledBaseQty": "0.5",
+        "placedAt": "2026-10-12T10:00:00Z", "completedAt": null
+    });
     let server = TestServer::new(
         StatusCode::OK,
-        json!({ "data": [], "prevCursor": null, "nextCursor": "legacy", "hasMore": true }),
+        json!({
+            "data": [open_order], "prevCursor": null, "nextCursor": "legacy", "hasMore": true
+        }),
     )
     .await;
     let authority = Pubkey::new_unique();
@@ -289,6 +298,8 @@ async fn legacy_history_method_preserves_its_route_query_and_response() {
         )
         .await
         .unwrap();
+    assert_eq!(response.data.len(), 1);
+    assert_eq!(response.data[0].status, OrderStatus::Open);
     assert_eq!(response.next_cursor.as_deref(), Some("legacy"));
     assert!(response.has_more);
     let request = server.requests.lock()[0].clone();
