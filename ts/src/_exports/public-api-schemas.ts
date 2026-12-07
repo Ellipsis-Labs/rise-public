@@ -591,6 +591,8 @@ export {
   TwapAccountSnapshotSchema,
   type TwapSnapshot,
   TwapSnapshotSchema,
+  type TwapCompletionEvent,
+  TwapCompletionEventSchema,
   type TwapOrdersQueryParams,
 } from "../api/traders/twap";
 

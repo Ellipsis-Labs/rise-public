@@ -19,6 +19,9 @@ export interface TwapOrderSnapshot {
   childOrdersRemaining: number;
   quoteLotsFilled: number;
   baseLotsFilled: number;
+  slotSubmitted?: number;
+  startUnixTimestamp?: number;
+  lastValidSlotExact?: string;
   dueSlot: number;
   lastExecutedSlot: number;
   lastValidSlot: number;
@@ -57,6 +60,9 @@ export const TwapOrderSnapshotSchema: z.ZodType<TwapOrderSnapshot> = z.object({
   childOrdersRemaining: z.number(),
   quoteLotsFilled: z.number(),
   baseLotsFilled: z.number(),
+  slotSubmitted: z.number().int().nonnegative().optional(),
+  startUnixTimestamp: z.number().int().optional(),
+  lastValidSlotExact: z.string().regex(/^\d+$/).optional(),
   dueSlot: z.number(),
   lastExecutedSlot: z.number(),
   lastValidSlot: z.number(),
@@ -103,6 +109,7 @@ export interface TwapSnapshot {
   slot: number;
   accounts: TwapAccountSnapshot[];
   terminalEvents?: TwapTerminalEvent[];
+  completedEvents?: TwapCompletionEvent[];
 }
 
 export interface TwapTerminalEvent {
@@ -119,12 +126,31 @@ export const TwapTerminalEventSchema: z.ZodType<TwapTerminalEvent> = z.object({
   errorCode: z.string(),
 });
 
+export interface TwapCompletionEvent {
+  eventId: string;
+  twapAccount: string;
+  orderSequenceNumber: number;
+  baseLotsFilled: string;
+  /** Quote paid on buys or received on sells, including the effect of taker fees. */
+  quoteCashFlowLots: string;
+}
+
+export const TwapCompletionEventSchema: z.ZodType<TwapCompletionEvent> =
+  z.object({
+    eventId: z.string(),
+    twapAccount: z.string(),
+    orderSequenceNumber: z.number(),
+    baseLotsFilled: z.string().regex(/^\d+$/),
+    quoteCashFlowLots: z.string().regex(/^\d+$/),
+  });
+
 export const TwapSnapshotSchema: z.ZodType<TwapSnapshot> = z.object({
   authority: z.string(),
   traderPdaIndex: z.number(),
   slot: z.number(),
   accounts: z.array(TwapAccountSnapshotSchema),
   terminalEvents: z.array(TwapTerminalEventSchema).optional(),
+  completedEvents: z.array(TwapCompletionEventSchema).optional(),
 });
 
 /** Filters for a trader's TWAP accounts. The PDA index defaults to zero. */

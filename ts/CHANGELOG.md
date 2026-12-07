@@ -3,6 +3,27 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.14.1 - 2026-12-07
+
+Source Phoenix commit: `6a6a29fbefa64b886db4234e312963b2e24ff8cd`
+
+### Summary
+
+- TWAP order snapshots (`TwapOrderSnapshot`) gain optional `slotSubmitted`, `startUnixTimestamp`, and `lastValidSlotExact`. `lastValidSlotExact` is a decimal string that preserves the full-precision `lastValidSlot`, which can exceed `Number.MAX_SAFE_INTEGER` (for example `"18446744073709551615"`).
+- `TwapSnapshot` gains an optional `completedEvents` array of the new `TwapCompletionEvent` type. Each event carries `eventId`, `twapAccount`, `orderSequenceNumber`, and exact final fill totals as digit-only strings (`baseLotsFilled`, `quoteCashFlowLots`). `quoteCashFlowLots` is the quote paid on buys or received on sells, including taker fees.
+- `PlaceTwapOrderRequest` gains an optional, nullable `positionAuthority` field, so a TWAP order can be placed on behalf of a delegated position authority.
+- `TwapCompletionEvent` and `TwapCompletionEventSchema` are now exported from the public API schemas entrypoint.
+
+### Breaking Changes
+
+- None identified in the synced diff. All new fields are optional, and existing request and response shapes are unchanged.
+
+### Consumer Notes
+
+- Use `lastValidSlotExact`, `baseLotsFilled`, and `quoteCashFlowLots` when you need exact values. The numeric `lastValidSlot` can lose precision above 2^53.
+- `completedEvents` is optional and may be absent from snapshots. Treat a missing value as no completion events.
+- The Rust `phoenix-rise` crates are not part of this TypeScript release. The Cargo.lock updates under `programs/` only pin the example programs to Rust SDK 0.19.0.
+
 ## v0.14.0 - 2026-12-07
 
 Source Phoenix commit: `ec778a0b611fb0172d782dec1017a0d57fc292a8`
