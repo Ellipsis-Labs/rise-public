@@ -3,6 +3,10 @@ import { TwapSnapshotSchema } from "./twap";
 import type { HttpTransport } from "@/http/transport";
 import type { ParamValue } from "@/http/transport";
 import { get } from "@/http/transport";
+import { PhoenixHttpError } from "@/errors";
+import { getPhoenixTraderSubaccountAddress } from "@/pdas";
+import type { Authority, PhoenixProgramAddress } from "@/primitives";
+import { address } from "@solana/kit";
 import type { TraderStateSnapshotResponse } from "./traderState";
 import type {
   HistoricalValuesRequest,
@@ -60,6 +64,37 @@ export class V1TradersClient {
 
   async getTrader(pubkey: string): Promise<TraderView> {
     return get(this.http, `/v1/view/trader/${pubkey}`, TraderViewSchema);
+  }
+
+  /**
+   * The trader account for one subaccount of `authority`'s trader PDA
+   * (`subaccountIndex` 0 is cross margin, `1..=255` are isolated), or `null`
+   * when that account does not exist or is uninitialized.
+   *
+   * `phoenixProgramAddress` defaults to the mainnet Phoenix program; pass it
+   * when targeting another deployment.
+   */
+  async getTraderSubaccount(
+    authority: string,
+    pdaIndex: number,
+    subaccountIndex: number,
+    options?: { phoenixProgramAddress?: PhoenixProgramAddress }
+  ): Promise<TraderView | null> {
+    const traderKey = await getPhoenixTraderSubaccountAddress({
+      authority: address(authority) as Authority,
+      traderPdaIndex: pdaIndex,
+      subaccountIndex,
+      phoenixProgramAddress: options?.phoenixProgramAddress,
+    });
+    try {
+      const trader = await this.getTrader(traderKey);
+      return trader.state.toLowerCase() === "uninitialized" ? null : trader;
+    } catch (error) {
+      if (error instanceof PhoenixHttpError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async getTraderStateSnapshot(

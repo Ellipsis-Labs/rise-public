@@ -445,6 +445,63 @@ describe("createPhoenixTraderStateManager", () => {
     manager.close();
   });
 
+  it("keeps spot collateral balances on deltas that omit them and clears them on an explicit empty list", async () => {
+    const port = createPushPort();
+    const snapshot = createSnapshotResponse();
+    const spot = {
+      assetIndex: 3,
+      symbol: "JitoSOL",
+      balance: "2500000000",
+      decimals: 9,
+    };
+    snapshot.snapshot.subaccounts[0] =
+      TraderStateSubaccountSnapshotSchema.parse({
+        ...snapshot.snapshot.subaccounts[0],
+        spotCollaterals: [spot],
+      });
+    const manager = createPhoenixTraderStateManager({
+      api: { getTraderStateSnapshot: async () => snapshot },
+      traderState: port.traderState,
+    });
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await resource.ready();
+    expect(
+      resource.marginInputs()?.subaccounts[0].spotCollateralBalances
+    ).toEqual({ "3": "2500000000" });
+    for (const [sequence, spotCollaterals] of [
+      [2, undefined],
+      [3, []],
+    ] as const) {
+      const delta = TraderStateSubaccountDeltaSchema.parse({
+        subaccountIndex: 0,
+        sequence,
+        collateral: "1000",
+        spotCollaterals,
+      });
+      port.push({
+        authority: "authority-1",
+        traderPdaIndex: 0,
+        slot: BigInt(sequence + 10),
+        messageType: "delta",
+        subaccounts: [],
+        deltas: [delta],
+      });
+      await settle();
+      expect(resource.subaccount(0)?.spotCollaterals).toEqual(
+        spotCollaterals ?? [spot]
+      );
+      expect(
+        resource.marginInputs()?.subaccounts[0].spotCollateralBalances
+      ).toEqual(spotCollaterals ? undefined : { "3": "2500000000" });
+    }
+    release();
+    manager.close();
+  });
+
   it("dedupes trader trade history by fillId when available", async () => {
     const port = createPushPort();
     const manager = createPhoenixTraderStateManager({

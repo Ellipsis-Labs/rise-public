@@ -1,10 +1,20 @@
+import type { GlobalConfiguration, PerpAssetMap } from "@/accounts";
+import type { ExchangeSnapshotView } from "@/api/exchange/types";
 import type { MarketResponse } from "@/api/markets/types";
-import type { CollateralAssetsResponse } from "@/api/collateral/types";
+import type {
+  CollateralAssetsResponse,
+  SpotOraclePrice,
+} from "@/api/collateral/types";
 import type { SpotCollateralStatsUpdate } from "@/ws/adapters/spot-collateral-stats/wire";
 import { PhoenixHttpError } from "@/errors";
 import type { MarketsResponse, MarketSummary } from "@/types";
 import { createMarginCalculator, type MarginCalculator } from "./compute";
 import type { MarketParamsBySymbol } from "./compute";
+import {
+  collateralAssetsFromOnChain,
+  perpSymbolsByAssetId,
+  type PerpSymbolsByAssetId,
+} from "./onChainSpotCollateral";
 import type { MarketParams, SpotCollateralParams } from "./types";
 
 export type MissingPriceBehavior = "error" | "skip" | "zero";
@@ -75,6 +85,39 @@ export interface MarginMarketParamsStoreOptions<
 }
 
 const DEFAULT_TTL_MS = 30_000;
+
+/**
+ * Prices held before the first load, keyed by normalized symbol so a later
+ * alias of the same market replaces the earlier one instead of becoming
+ * ambiguous.
+ */
+type PendingPrices = Map<
+  string,
+  { symbol: string; price: number | string | null }
+>;
+
+const holdPrices = (
+  pending: PendingPrices,
+  prices: Record<string, number | string | null>
+): void => {
+  for (const [symbol, price] of Object.entries(prices)) {
+    pending.set(symbol.trim().toLowerCase(), { symbol, price });
+  }
+};
+
+const pendingPricesRecord = (
+  pending: PendingPrices
+): Record<string, number | string | null> =>
+  Object.fromEntries(
+    [...pending.values()].map(({ symbol, price }) => [symbol, price])
+  );
+
+const isStatsBefore = (
+  update: Pick<SpotCollateralStatsUpdate, "slot" | "slotIndex">,
+  other: Pick<SpotCollateralStatsUpdate, "slot" | "slotIndex">
+): boolean =>
+  update.slot < other.slot ||
+  (update.slot === other.slot && update.slotIndex < other.slotIndex);
 
 const QUOTE_LOTS_PER_USD = 1_000_000n;
 const RISK_FACTOR_BPS_MAX = 10_000;
@@ -229,16 +272,227 @@ const getMarketPrice = (
   return matches[0] === undefined ? undefined : prices[matches[0]];
 };
 
+/** Canonical market symbols by normalized (trimmed, lowercased) symbol. */
+type MarketSymbolIndex = ReadonlyMap<string, readonly string[]>;
+
+const normalizePriceKey = (symbol: string): string =>
+  symbol.trim().toLowerCase();
+
+const marketSymbolIndex = (
+  markets: readonly MarketSummary[]
+): MarketSymbolIndex => {
+  const index = new Map<string, string[]>();
+  for (const market of markets) {
+    const symbol = String(market.symbol);
+    const key = normalizePriceKey(symbol);
+    const symbols = index.get(key);
+    if (symbols) {
+      symbols.push(symbol);
+    } else {
+      index.set(key, [symbol]);
+    }
+  }
+  return index;
+};
+
+/**
+ * `prices` re-keyed by canonical market symbol, in one pass over `prices`.
+ * Same rules as `getMarketPrice`: an exact key wins, otherwise a single alias
+ * that normalizes to the symbol; several aliases are ambiguous.
+ */
 const pricesForMarkets = (
-  markets: MarketSummary[],
+  index: MarketSymbolIndex,
   prices: Record<string, number | string | null>
 ): Record<string, number | string | null> => {
   const canonicalPrices: Record<string, number | string | null> = {};
-  for (const market of markets) {
-    const price = getMarketPrice(prices, market.symbol);
-    if (price !== undefined) canonicalPrices[market.symbol] = price;
+  const aliases = new Map<string, string[]>();
+  for (const key of Object.keys(prices)) {
+    const symbols = index.get(normalizePriceKey(key));
+    if (!symbols) continue;
+    for (const symbol of symbols) {
+      if (key === symbol) {
+        canonicalPrices[symbol] = prices[key];
+        continue;
+      }
+      const keys = aliases.get(symbol);
+      if (keys) {
+        keys.push(key);
+      } else {
+        aliases.set(symbol, [key]);
+      }
+    }
+  }
+  for (const [symbol, keys] of aliases) {
+    if (Object.hasOwn(canonicalPrices, symbol)) continue;
+    if (keys.length > 1) {
+      throw new Error(
+        `Ambiguous price aliases for ${symbol}: ${keys.join(", ")}`
+      );
+    }
+    canonicalPrices[symbol] = prices[keys[0]];
   }
   return canonicalPrices;
+};
+
+/**
+ * Prices to hold for an in-flight refresh: `canonicalPrices` (already
+ * resolved against `index`) plus raw keys that match no current market, which
+ * the refresh may add.
+ */
+const pricesToHold = (
+  index: MarketSymbolIndex,
+  prices: Record<string, number | string | null>,
+  canonicalPrices: Record<string, number | string | null>
+): Record<string, number | string | null> => {
+  const held: Record<string, number | string | null> = {};
+  for (const [key, price] of Object.entries(prices)) {
+    if (!index.has(normalizePriceKey(key))) held[key] = price;
+  }
+  return Object.assign(held, canonicalPrices);
+};
+
+/** Deep equality over the plain JSON-like values `MarketParams` holds. */
+const samePlainValue = (left: unknown, right: unknown): boolean => {
+  if (left === right) return true;
+  if (
+    typeof left !== "object" ||
+    typeof right !== "object" ||
+    left === null ||
+    right === null ||
+    Array.isArray(left) !== Array.isArray(right)
+  ) {
+    return false;
+  }
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  return leftKeys.every(
+    (key) =>
+      Object.hasOwn(right, key) &&
+      samePlainValue(
+        (left as Record<string, unknown>)[key],
+        (right as Record<string, unknown>)[key]
+      )
+  );
+};
+
+/**
+ * A standalone oracle price whose stale threshold is zero is disabled: the
+ * program values the asset at nothing (`SpotAssetPriceComponent::
+ * price_and_capacity`), whatever price it stores.
+ */
+const isDisabledOraclePrice = (
+  oraclePrice: Pick<SpotOraclePrice, "staleThresholdSlots"> | null | undefined
+): boolean => oraclePrice?.staleThresholdSlots === 0n;
+
+/**
+ * Where an explicit stale threshold was read. Stats order by
+ * `(slot, slotIndex)`; a registry has no slot index and orders before stats of
+ * the same slot. A slotless registry cannot be ordered and always applies.
+ */
+interface OracleThreshold {
+  disabled: boolean;
+  slot?: bigint;
+  slotIndex: number;
+}
+
+/**
+ * Record an asset's standalone oracle threshold unless a newer one is already
+ * known. Only an explicit threshold counts: zero disables the oracle, a
+ * positive value enables it. An absent threshold (the `exchange` stream strips
+ * it) leaves the state unchanged.
+ */
+const recordOracleThreshold = (
+  thresholds: Map<number, OracleThreshold>,
+  assetIndex: number,
+  oraclePrice: Pick<SpotOraclePrice, "staleThresholdSlots"> | null | undefined,
+  position: Omit<OracleThreshold, "disabled">
+): void => {
+  const threshold = oraclePrice?.staleThresholdSlots;
+  if (threshold === undefined) return;
+  setOracleThreshold(thresholds, assetIndex, {
+    disabled: threshold === 0n,
+    ...position,
+  });
+};
+
+const setOracleThreshold = (
+  thresholds: Map<number, OracleThreshold>,
+  assetIndex: number,
+  next: OracleThreshold
+): void => {
+  const current = thresholds.get(assetIndex);
+  if (
+    current?.slot !== undefined &&
+    next.slot !== undefined &&
+    (next.slot < current.slot ||
+      (next.slot === current.slot && next.slotIndex < current.slotIndex))
+  ) {
+    return;
+  }
+  thresholds.set(assetIndex, next);
+};
+
+const REGISTRY_SLOT_INDEX = -1;
+
+const recordRegistryThresholds = (
+  thresholds: Map<number, OracleThreshold>,
+  response: CollateralAssetsResponse
+): void => {
+  for (const asset of response.assets) {
+    recordOracleThreshold(
+      thresholds,
+      asset.assetIndex,
+      asset.spot?.oraclePrice,
+      {
+        slot: response.slot,
+        slotIndex: REGISTRY_SLOT_INDEX,
+      }
+    );
+  }
+};
+
+const recordStatsThresholds = (
+  thresholds: Map<number, OracleThreshold>,
+  update: SpotCollateralStatsUpdate
+): void => {
+  for (const asset of update.assets) {
+    recordOracleThreshold(thresholds, asset.assetIndex, asset.oraclePrice, {
+      slot: update.slot,
+      slotIndex: update.slotIndex,
+    });
+  }
+};
+
+const disabledOracleAssets = (
+  thresholds: ReadonlyMap<number, OracleThreshold>
+): Set<number> =>
+  new Set(
+    [...thresholds].flatMap(([assetIndex, { disabled }]) =>
+      disabled ? [assetIndex] : []
+    )
+  );
+
+/**
+ * `collaterals` without oracle-priced assets whose oracle is disabled. The
+ * removed params move to `parked`, so a later explicit positive threshold can
+ * restore them without a registry update.
+ */
+const withoutDisabledOracles = (
+  collaterals: SpotCollateralParams[],
+  disabledOracles: ReadonlySet<number>,
+  parked: Map<number, SpotCollateralParams>
+): SpotCollateralParams[] => {
+  const kept = collaterals.filter((collateral) => {
+    if (
+      !collateral.oraclePrice ||
+      !disabledOracles.has(collateral.assetIndex)
+    ) {
+      return true;
+    }
+    parked.set(collateral.assetIndex, collateral);
+    return false;
+  });
+  return kept.length === collaterals.length ? collaterals : kept;
 };
 
 export const buildMarketParamsFromSummary = (
@@ -362,12 +616,24 @@ const getDefaultPrices = async (
  * field), and every consumer should go through here so they cannot drift
  * apart silently. Assets that do not currently count toward margin (the quote
  * asset, inactive spot assets, or ones with neither a perp market nor an
- * oracle price) are skipped; an *active* asset referencing an unknown market throws — that is a
+ * enabled oracle price) are skipped; an *active* asset referencing an unknown market throws — that is a
  * live server contradicting itself, not an old one.
  */
 export const spotCollateralParamsFromAssets = (
   spotCollaterals: CollateralAssetsResponse,
   symbolsByAssetId: ReadonlyMap<number, string>
+): SpotCollateralParams[] =>
+  convertSpotCollateralAssets(spotCollaterals, symbolsByAssetId, false);
+
+/**
+ * `spotCollateralParamsFromAssets`, optionally keeping oracle-priced assets
+ * whose oracle is disabled so the store can hold them out of valuation until
+ * the oracle is re-enabled.
+ */
+const convertSpotCollateralAssets = (
+  spotCollaterals: CollateralAssetsResponse,
+  symbolsByAssetId: ReadonlyMap<number, string>,
+  keepDisabledOracles: boolean
 ): SpotCollateralParams[] =>
   spotCollaterals.assets.flatMap((asset) => {
     const spot = asset.spot;
@@ -383,7 +649,10 @@ export const spotCollateralParamsFromAssets = (
         );
       }
       pricing = { perpSymbol };
-    } else if (spot.oraclePrice) {
+    } else if (
+      spot.oraclePrice &&
+      (keepDisabledOracles || !isDisabledOraclePrice(spot.oraclePrice))
+    ) {
       const { ticks, tickSize, baseLotDecimals } = spot.oraclePrice;
       pricing = { oraclePrice: { ticks, tickSize, baseLotDecimals } };
     } else {
@@ -407,16 +676,39 @@ export const spotCollateralParamsFromAssets = (
 const mergeSpotCollateralStats = (
   collaterals: SpotCollateralParams[],
   update: SpotCollateralStatsUpdate,
-  oracleSlots: Map<number, bigint>
+  oracleSlots: Map<number, bigint>,
+  disabledOracles: ReadonlySet<number>,
+  parked: Map<number, SpotCollateralParams>
 ): SpotCollateralParams[] => {
   let changed = false;
   const byAssetIndex = new Map(
     update.assets.map((asset) => [asset.assetIndex, asset])
   );
-  const nextSpotCollaterals = collaterals.map((spot) => {
+  // An oracle re-enabled by an explicit positive threshold brings back the
+  // params parked when it was disabled; this batch then prices it.
+  const restored: SpotCollateralParams[] = [];
+  for (const [assetIndex, spot] of parked) {
+    if (byAssetIndex.has(assetIndex) && !disabledOracles.has(assetIndex)) {
+      parked.delete(assetIndex);
+      oracleSlots.delete(assetIndex);
+      restored.push(spot);
+      changed = true;
+    }
+  }
+  const candidates =
+    restored.length === 0 ? collaterals : [...collaterals, ...restored];
+  const nextSpotCollaterals = candidates.flatMap((spot) => {
     const stats = byAssetIndex.get(spot.assetIndex);
     if (!stats) {
-      return spot;
+      return [spot];
+    }
+    if (spot.oraclePrice && disabledOracles.has(spot.assetIndex)) {
+      // A disabled standalone oracle leaves the asset unvalued until an
+      // explicit positive threshold re-enables it.
+      changed = true;
+      oracleSlots.delete(spot.assetIndex);
+      parked.set(spot.assetIndex, spot);
+      return [];
     }
     let nextOracle = spot.oraclePrice;
     if (nextOracle && stats.oraclePrice) {
@@ -445,15 +737,17 @@ const mergeSpotCollateralStats = (
       spot.currGlobalBalance === stats.currGlobalBalance &&
       !oracleChanged
     ) {
-      return spot;
+      return [spot];
     }
     changed = true;
-    return {
-      ...spot,
-      maxGlobalBalance: stats.maxGlobalBalance,
-      currGlobalBalance: stats.currGlobalBalance,
-      ...(nextOracle ? { oraclePrice: nextOracle } : {}),
-    };
+    return [
+      {
+        ...spot,
+        maxGlobalBalance: stats.maxGlobalBalance,
+        currGlobalBalance: stats.currGlobalBalance,
+        ...(nextOracle ? { oraclePrice: nextOracle } : {}),
+      },
+    ];
   });
   return changed ? nextSpotCollaterals : collaterals;
 };
@@ -487,13 +781,44 @@ export class MarginMarketParamsStore<
   private refreshPromise: Promise<MarginMarketParamsSnapshot> | null = null;
   private lastSnapshot: MarginMarketParamsSnapshot | null = null;
   private lastMarkets: MarketSummary[] | null = null;
+  private lastMarketsBySymbol = new Map<string, MarketSummary>();
+  private lastMarketSymbolIndex: MarketSymbolIndex = new Map();
   private lastMarkPrices: Record<string, number | string | null> = {};
   private lastIndexPrices: Record<string, number | string | null> = {};
   private lastSpotCollaterals: SpotCollateralParams[] = [];
   private spotCollateralRegistrySlot?: bigint;
   private spotCollateralOracleSlots = new Map<number, bigint>();
+  /**
+   * The newest explicit stale threshold per oracle-priced asset, whichever
+   * update carried it. A zero threshold leaves the asset unvalued, even under
+   * a newer registry update that omits the threshold.
+   */
+  private oracleThresholds = new Map<number, OracleThreshold>();
+  /** Params of oracle-priced assets held out while their oracle is disabled. */
+  private disabledSpotCollaterals = new Map<number, SpotCollateralParams>();
+  private lastSpotCollateralRegistry?: CollateralAssetsResponse;
   private lastSpotCollateralStats?: SpotCollateralStatsUpdate;
   private listeners = new Set<(snapshot: MarginMarketParamsSnapshot) => void>();
+  // Stream updates received before the first load, coalesced per kind so
+  // frequent price ticks cannot crowd out a registry or stats update. Prices
+  // are also held while a later `refresh()` is in flight.
+  private pendingMarkPrices: PendingPrices = new Map();
+  private pendingIndexPrices: PendingPrices = new Map();
+  private pendingSpotCollaterals?: CollateralAssetsResponse;
+  private pendingSpotCollateralStats?: SpotCollateralStatsUpdate;
+  /**
+   * Explicit thresholds from every registry and stats update held before the
+   * first load, not only the newest of each kind: a held stats batch can be
+   * older than a held registry, or replaced by one without the asset.
+   */
+  private pendingOracleThresholds = new Map<number, OracleThreshold>();
+  /**
+   * The latest `updateMarkets` list received before the first load or while
+   * a `refresh()` is in flight; the refresh applies it over its older HTTP
+   * markets.
+   */
+  private pendingMarkets?: MarketSummary[];
+  private refreshInFlight = false;
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(opts: MarginMarketParamsStoreOptions<ClientType>) {
@@ -536,6 +861,22 @@ export class MarginMarketParamsStore<
     );
   }
 
+  /**
+   * The newest spot collateral registry applied, including assets that do not
+   * count toward margin, or `undefined` before one loads. Balances and oracle
+   * prices may be older than `spotCollaterals`, which stream updates keep
+   * current.
+   */
+  spotCollateralRegistry(): CollateralAssetsResponse | undefined {
+    return this.lastSpotCollateralRegistry;
+  }
+
+  /** Oracle-priced assets left out of `spotCollaterals` because their oracle
+   * is disabled. */
+  disabledOracleAssetIndices(): ReadonlySet<number> {
+    return new Set(this.disabledSpotCollaterals.keys());
+  }
+
   async getSnapshot(): Promise<MarginMarketParamsSnapshot> {
     if (this.lastSnapshot && !this.isExpired()) {
       return this.lastSnapshot;
@@ -559,18 +900,16 @@ export class MarginMarketParamsStore<
    * Merge partial prices under canonical market symbols. Exact keys take
    * precedence; ambiguous aliases are rejected. Explicit null follows
    * missingPriceBehavior.
+   *
+   * This and the other `update*` methods may be called before the first
+   * `refresh()` resolves. Updates received earlier are held, keeping the
+   * latest price per symbol and the newest registry and stats, and applied on
+   * top of the first load before it notifies subscribers.
    */
   updateMarkPrices(
     markPricesBySymbol: Record<string, number | string | null>
   ): void {
-    const markets = this.requireMarkets();
-    this.rebuildSnapshot(
-      {
-        ...this.lastMarkPrices,
-        ...pricesForMarkets(markets, markPricesBySymbol),
-      },
-      this.lastIndexPrices
-    );
+    this.updatePrices(markPricesBySymbol, {});
   }
 
   /**
@@ -581,11 +920,154 @@ export class MarginMarketParamsStore<
   updateIndexPrices(
     indexPricesBySymbol: Record<string, number | string | null>
   ): void {
-    const markets = this.requireMarkets();
-    this.rebuildSnapshot(this.lastMarkPrices, {
-      ...this.lastIndexPrices,
-      ...pricesForMarkets(markets, indexPricesBySymbol),
-    });
+    this.updatePrices({}, indexPricesBySymbol);
+  }
+
+  /**
+   * Merge mark and index prices in one update, so subscribers never see one
+   * applied without the other. Same key rules as `updateMarkPrices`.
+   */
+  updatePrices(
+    markPricesBySymbol: Record<string, number | string | null>,
+    indexPricesBySymbol: Record<string, number | string | null>
+  ): void {
+    if (!this.lastMarkets) {
+      holdPrices(this.pendingMarkPrices, markPricesBySymbol);
+      holdPrices(this.pendingIndexPrices, indexPricesBySymbol);
+      return;
+    }
+    const markUpdates = pricesForMarkets(
+      this.lastMarketSymbolIndex,
+      markPricesBySymbol
+    );
+    const indexUpdates = pricesForMarkets(
+      this.lastMarketSymbolIndex,
+      indexPricesBySymbol
+    );
+    const touched = new Set<string>();
+    for (const [symbol, price] of Object.entries(markUpdates)) {
+      if (this.lastMarkPrices[symbol] !== price) touched.add(symbol);
+    }
+    for (const [symbol, price] of Object.entries(indexUpdates)) {
+      if (this.lastIndexPrices[symbol] !== price) touched.add(symbol);
+    }
+    if (touched.size === 0) {
+      this.holdDuringRefresh(
+        markPricesBySymbol,
+        indexPricesBySymbol,
+        markUpdates,
+        indexUpdates
+      );
+      return;
+    }
+    const markPrices = { ...this.lastMarkPrices, ...markUpdates };
+    const indexPrices = { ...this.lastIndexPrices, ...indexUpdates };
+    const current = this.lastSnapshot?.paramsBySymbol ?? {};
+    let paramsBySymbol: MarketParamsBySymbol | null = null;
+    for (const symbol of touched) {
+      const market = this.lastMarketsBySymbol.get(symbol);
+      // A market added without a price joins once its mark price arrives.
+      if (!market || !Object.hasOwn(markPrices, symbol)) continue;
+      const next = buildMarketParamsFromSummary(market, markPrices[symbol], {
+        missingPriceBehavior: this.missingPriceBehavior,
+        indexPricesBySymbol: Object.hasOwn(indexPrices, symbol)
+          ? { [symbol]: indexPrices[symbol] }
+          : undefined,
+      });
+      const previous = current[symbol];
+      if (
+        next && previous
+          ? next.markPriceTicks === previous.markPriceTicks &&
+            next.indexPriceTicks === previous.indexPriceTicks
+          : !next && !previous
+      ) {
+        continue;
+      }
+      paramsBySymbol ??= { ...current };
+      if (next) {
+        paramsBySymbol[symbol] = next;
+      } else {
+        delete paramsBySymbol[symbol];
+      }
+    }
+    this.holdDuringRefresh(
+      markPricesBySymbol,
+      indexPricesBySymbol,
+      markUpdates,
+      indexUpdates
+    );
+    this.lastMarkPrices = markPrices;
+    this.lastIndexPrices = indexPrices;
+    if (paramsBySymbol) {
+      this.updateSnapshot(
+        paramsBySymbol,
+        this.lastSpotCollaterals,
+        this.lastSnapshot?.slot
+      );
+    }
+  }
+
+  private holdDuringRefresh(
+    markPricesBySymbol: Record<string, number | string | null>,
+    indexPricesBySymbol: Record<string, number | string | null>,
+    markUpdates: Record<string, number | string | null>,
+    indexUpdates: Record<string, number | string | null>
+  ): void {
+    if (!this.refreshInFlight) return;
+    // The in-flight refresh replaces prices with its older HTTP response;
+    // it replays these on top, including for markets it adds. Only an
+    // update that passed validation is held, under canonical symbols so a
+    // held alias cannot override them.
+    holdPrices(
+      this.pendingMarkPrices,
+      pricesToHold(this.lastMarketSymbolIndex, markPricesBySymbol, markUpdates)
+    );
+    holdPrices(
+      this.pendingIndexPrices,
+      pricesToHold(
+        this.lastMarketSymbolIndex,
+        indexPricesBySymbol,
+        indexUpdates
+      )
+    );
+  }
+
+  /**
+   * Replace the market list, e.g. from `exchange` stream market additions,
+   * removals, and risk or leverage-tier updates. Markets whose margin params
+   * are unchanged keep their `paramsBySymbol` entry; subscribers are notified
+   * only when an entry changed. A market without a price yet is left out
+   * until one arrives.
+   */
+  updateMarkets(markets: readonly MarketSummary[]): void {
+    if (!this.lastMarkets) {
+      this.pendingMarkets = [...markets];
+      return;
+    }
+    const nextMarkets = [...markets];
+    const paramsBySymbol = this.paramsForMarkets(nextMarkets);
+    const current = this.lastSnapshot?.paramsBySymbol ?? {};
+    this.setMarkets(nextMarkets);
+    if (this.refreshInFlight) {
+      this.pendingMarkets = nextMarkets;
+    }
+    let changed =
+      Object.keys(current).length !== Object.keys(paramsBySymbol).length;
+    for (const [symbol, params] of Object.entries(paramsBySymbol)) {
+      const previous = current[symbol];
+      if (previous && samePlainValue(previous, params)) {
+        paramsBySymbol[symbol] = previous;
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.updateSnapshot(
+        paramsBySymbol,
+        this.lastSpotCollaterals,
+        this.lastSnapshot?.slot
+      );
+    }
   }
 
   /**
@@ -595,13 +1077,33 @@ export class MarginMarketParamsStore<
    * Cached `spotCollateralStats` are replayed only when the incoming response
    * carries an explicit `slot` at or before the cached stats slot; slotless
    * responses keep their config and balances. Standalone quotes with a known
-   * update slot are compared separately.
+   * update slot are compared separately; an undated quote never replaces a
+   * slotted one. A standalone quote whose `staleThresholdSlots` is zero is
+   * disabled and leaves its asset unvalued until an update carries a positive
+   * threshold; an update that omits the threshold does not re-enable it.
    */
   updateSpotCollaterals(spotCollaterals: CollateralAssetsResponse): void {
+    if (!this.lastMarkets) {
+      recordRegistryThresholds(this.pendingOracleThresholds, spotCollaterals);
+      const pending = this.pendingSpotCollaterals;
+      if (
+        pending?.slot === undefined ||
+        spotCollaterals.slot === undefined ||
+        spotCollaterals.slot >= pending.slot
+      ) {
+        this.pendingSpotCollaterals = spotCollaterals;
+      }
+      return;
+    }
     if (
-      this.applySpotCollateralRegistry(spotCollaterals, this.requireMarkets())
+      this.applySpotCollateralRegistry(spotCollaterals, this.lastMarkets) &&
+      this.lastSnapshot
     ) {
-      this.rebuildSnapshot(this.lastMarkPrices, this.lastIndexPrices);
+      this.updateSnapshot(
+        this.lastSnapshot.paramsBySymbol,
+        this.lastSpotCollaterals,
+        this.lastSnapshot.slot
+      );
     }
   }
 
@@ -610,29 +1112,21 @@ export class MarginMarketParamsStore<
    * `spotCollateralStats` WebSocket batch.
    */
   updateSpotCollateralStats(update: SpotCollateralStatsUpdate): void {
-    this.requireMarkets();
-    const previous = this.lastSpotCollateralStats;
-    if (
-      (this.spotCollateralRegistrySlot !== undefined &&
-        update.slot < this.spotCollateralRegistrySlot) ||
-      (previous &&
-        (update.slot < previous.slot ||
-          (update.slot === previous.slot &&
-            update.slotIndex <= previous.slotIndex)))
-    ) {
+    if (!this.lastMarkets) {
+      recordStatsThresholds(this.pendingOracleThresholds, update);
+      const pending = this.pendingSpotCollateralStats;
+      if (!pending || !isStatsBefore(update, pending)) {
+        this.pendingSpotCollateralStats = update;
+      }
       return;
     }
-    this.lastSpotCollateralStats = update;
-    const next = mergeSpotCollateralStats(
-      this.lastSpotCollaterals,
-      update,
-      this.spotCollateralOracleSlots
-    );
-    if (next === this.lastSpotCollaterals) {
-      return;
+    if (this.applySpotCollateralStats(update) && this.lastSnapshot) {
+      this.updateSnapshot(
+        this.lastSnapshot.paramsBySymbol,
+        this.lastSpotCollaterals,
+        this.lastSnapshot.slot
+      );
     }
-    this.lastSpotCollaterals = next;
-    this.rebuildSnapshot(this.lastMarkPrices, this.lastIndexPrices);
   }
 
   startAutoRefresh(): void {
@@ -652,6 +1146,57 @@ export class MarginMarketParamsStore<
     this.timer = null;
   }
 
+  /** Returns true when the spot collateral params changed. */
+  private applySpotCollateralStats(update: SpotCollateralStatsUpdate): boolean {
+    const previous = this.lastSpotCollateralStats;
+    // A redelivered batch already recorded its thresholds and balances.
+    if (
+      previous &&
+      update.slot === previous.slot &&
+      update.slotIndex === previous.slotIndex
+    ) {
+      return false;
+    }
+    recordStatsThresholds(this.oracleThresholds, update);
+    const disabledOracles = disabledOracleAssets(this.oracleThresholds);
+    if (
+      (this.spotCollateralRegistrySlot !== undefined &&
+        update.slot < this.spotCollateralRegistrySlot) ||
+      (previous && isStatsBefore(update, previous))
+    ) {
+      // Balances and prices are stale, but a disabling threshold newer than
+      // any other explicit one still applies.
+      const next = withoutDisabledOracles(
+        this.lastSpotCollaterals,
+        disabledOracles,
+        this.disabledSpotCollaterals
+      );
+      if (next === this.lastSpotCollaterals) {
+        return false;
+      }
+      for (const collateral of this.lastSpotCollaterals) {
+        if (!next.includes(collateral)) {
+          this.spotCollateralOracleSlots.delete(collateral.assetIndex);
+        }
+      }
+      this.lastSpotCollaterals = next;
+      return true;
+    }
+    this.lastSpotCollateralStats = update;
+    const next = mergeSpotCollateralStats(
+      this.lastSpotCollaterals,
+      update,
+      this.spotCollateralOracleSlots,
+      disabledOracles,
+      this.disabledSpotCollaterals
+    );
+    if (next === this.lastSpotCollaterals) {
+      return false;
+    }
+    this.lastSpotCollaterals = next;
+    return true;
+  }
+
   private applySpotCollateralRegistry(
     response: CollateralAssetsResponse,
     markets: MarketSummary[]
@@ -663,9 +1208,14 @@ export class MarginMarketParamsStore<
     ) {
       return false;
     }
-    const collaterals = spotCollateralParamsFromAssets(
-      response,
-      symbolsByAssetId(markets)
+    const thresholds = new Map(this.oracleThresholds);
+    recordRegistryThresholds(thresholds, response);
+    const disabledOracles = disabledOracleAssets(thresholds);
+    const parked = new Map<number, SpotCollateralParams>();
+    const collaterals = withoutDisabledOracles(
+      convertSpotCollateralAssets(response, symbolsByAssetId(markets), true),
+      disabledOracles,
+      parked
     );
     const registryOracleSlots = new Map(
       response.assets.map((asset) => [
@@ -676,12 +1226,18 @@ export class MarginMarketParamsStore<
     const oracleSlots = new Map<number, bigint>();
     for (const collateral of collaterals) {
       const { assetIndex, oraclePrice } = collateral;
-      const incomingSlot = registryOracleSlots.get(assetIndex);
-      if (!oraclePrice || incomingSlot === undefined) {
+      if (!oraclePrice) {
         continue;
       }
+      // An undated oracle quote (e.g. from the `exchange` stream, which strips
+      // `lastUpdateSlot`) cannot be ordered against a slotted quote, so keep
+      // the existing slotted quote.
+      const incomingSlot = registryOracleSlots.get(assetIndex);
       const currentSlot = this.spotCollateralOracleSlots.get(assetIndex);
-      if (currentSlot !== undefined && incomingSlot < currentSlot) {
+      if (
+        currentSlot !== undefined &&
+        (incomingSlot === undefined || incomingSlot < currentSlot)
+      ) {
         const previous = this.lastSpotCollaterals.find(
           (spot) => spot.assetIndex === assetIndex
         )?.oraclePrice;
@@ -691,46 +1247,56 @@ export class MarginMarketParamsStore<
           continue;
         }
       }
-      oracleSlots.set(assetIndex, incomingSlot);
+      if (incomingSlot !== undefined) {
+        oracleSlots.set(assetIndex, incomingSlot);
+      }
     }
     const stats = this.lastSpotCollateralStats;
-    // The registry has no slot index. On equal slots, keep the stream values,
-    // but never replay cached stats over a slotless update.
+    // The registry has no slot index. On equal slots, keep the stream values.
+    // A slotless registry cannot be ordered against the last stats batch, so
+    // the batch's live balances are kept.
     this.lastSpotCollaterals =
-      stats && response.slot !== undefined && stats.slot >= response.slot
-        ? mergeSpotCollateralStats(collaterals, stats, oracleSlots)
+      stats && (response.slot === undefined || stats.slot >= response.slot)
+        ? mergeSpotCollateralStats(
+            collaterals,
+            stats,
+            oracleSlots,
+            disabledOracles,
+            parked
+          )
         : collaterals;
     this.spotCollateralOracleSlots = oracleSlots;
+    this.oracleThresholds = thresholds;
+    this.disabledSpotCollaterals = parked;
+    this.lastSpotCollateralRegistry = response;
     this.spotCollateralRegistrySlot =
       response.slot ?? this.spotCollateralRegistrySlot;
     return true;
   }
 
-  private requireMarkets(): MarketSummary[] {
-    if (!this.lastMarkets) {
-      throw new Error("Market summaries have not been loaded yet");
-    }
-    return this.lastMarkets;
+  private setMarkets(markets: MarketSummary[]): void {
+    this.lastMarkets = markets;
+    this.lastMarketsBySymbol = new Map(
+      markets.map((market) => [String(market.symbol), market])
+    );
+    this.lastMarketSymbolIndex = marketSymbolIndex(markets);
   }
 
-  private rebuildSnapshot(
-    markPrices: Record<string, number | string | null>,
-    indexPrices: Record<string, number | string | null>
-  ): void {
-    const paramsBySymbol = buildMarketParamsBySymbol(
-      this.requireMarkets(),
+  /**
+   * Params for `markets` at the last prices. Markets with no price at all are
+   * left out rather than failing the update.
+   */
+  private paramsForMarkets(markets: MarketSummary[]): MarketParamsBySymbol {
+    const index = marketSymbolIndex(markets);
+    const markPrices = pricesForMarkets(index, this.lastMarkPrices);
+    const indexPrices = pricesForMarkets(index, this.lastIndexPrices);
+    return buildMarketParamsBySymbol(
+      markets.filter((market) => Object.hasOwn(markPrices, market.symbol)),
       markPrices,
       {
         missingPriceBehavior: this.missingPriceBehavior,
         indexPricesBySymbol: indexPrices,
       }
-    );
-    this.lastMarkPrices = markPrices;
-    this.lastIndexPrices = indexPrices;
-    this.updateSnapshot(
-      paramsBySymbol,
-      this.lastSpotCollaterals,
-      this.lastSnapshot?.slot
     );
   }
 
@@ -745,6 +1311,23 @@ export class MarginMarketParamsStore<
   }
 
   private async refreshInternal(): Promise<MarginMarketParamsSnapshot> {
+    this.refreshInFlight = true;
+    try {
+      return await this.loadSnapshot();
+    } finally {
+      this.refreshInFlight = false;
+      // After the first load, live `updateMarkets` and `updatePrices` calls
+      // already applied; the copies kept for a failed refresh are no longer
+      // needed.
+      if (this.lastMarkets) {
+        this.pendingMarkets = undefined;
+        this.pendingMarkPrices = new Map();
+        this.pendingIndexPrices = new Map();
+      }
+    }
+  }
+
+  private async loadSnapshot(): Promise<MarginMarketParamsSnapshot> {
     const marketsClient = resolveMarketsClient(this.client);
     const marketsResponse = await marketsClient.getMarkets();
     const markets = marketsResponse.markets;
@@ -776,21 +1359,136 @@ export class MarginMarketParamsStore<
           }) ?? Promise.resolve<CollateralAssetsResponse>({ assets: [] }),
       ]);
 
-    const nextMarkPrices = pricesForMarkets(markets, markPricesBySymbol);
-    const nextIndexPrices = pricesForMarkets(markets, indexPricesBySymbol);
-    const paramsBySymbol = buildMarketParamsBySymbol(markets, nextMarkPrices, {
-      missingPriceBehavior: this.missingPriceBehavior,
-      indexPricesBySymbol: nextIndexPrices,
-    });
-    this.applySpotCollateralRegistry(spotCollaterals, markets);
-    this.lastMarkets = markets;
+    // Stream updates that arrived while the load was in flight are newer
+    // than the HTTP response, so they apply on top of it before the one
+    // notification. An invalid held update would have thrown to its caller;
+    // the rest still apply and `refresh()` surfaces the first failure.
+    let pendingError: Error | undefined;
+    const holdError = (error: unknown): void => {
+      pendingError ??=
+        error instanceof Error ? error : new Error(String(error));
+    };
+    const pendingMarkets = this.pendingMarkets;
+    const pendingMarkPrices = pendingPricesRecord(this.pendingMarkPrices);
+    const pendingIndexPrices = pendingPricesRecord(this.pendingIndexPrices);
+    const pendingSpotCollaterals = this.pendingSpotCollaterals;
+    const pendingSpotCollateralStats = this.pendingSpotCollateralStats;
+    const pendingOracleThresholds = this.pendingOracleThresholds;
+
+    // Held markets (e.g. a live leverage-tier change) replace the HTTP list
+    // first, so held prices and registries resolve against them. Markets
+    // without a price are left out, as `updateMarkets` does.
+    const paramsAt = (
+      activeMarkets: MarketSummary[],
+      index: MarketSymbolIndex,
+      markPrices: Record<string, number | string | null>,
+      indexPrices: Record<string, number | string | null>
+    ) => {
+      const nextMarkPrices = pricesForMarkets(index, markPrices);
+      const nextIndexPrices = pricesForMarkets(index, indexPrices);
+      const paramsBySymbol = buildMarketParamsBySymbol(
+        activeMarkets === pendingMarkets
+          ? activeMarkets.filter((market) =>
+              Object.hasOwn(nextMarkPrices, market.symbol)
+            )
+          : activeMarkets,
+        nextMarkPrices,
+        {
+          missingPriceBehavior: this.missingPriceBehavior,
+          indexPricesBySymbol: nextIndexPrices,
+        }
+      );
+      return { paramsBySymbol, nextMarkPrices, nextIndexPrices };
+    };
+    let activeMarkets = markets;
+    let index = marketSymbolIndex(markets);
+    let loaded: ReturnType<typeof paramsAt> | undefined;
+    if (pendingMarkets) {
+      try {
+        const pendingIndex = marketSymbolIndex(pendingMarkets);
+        loaded = paramsAt(
+          pendingMarkets,
+          pendingIndex,
+          markPricesBySymbol,
+          indexPricesBySymbol
+        );
+        activeMarkets = pendingMarkets;
+        index = pendingIndex;
+      } catch (error) {
+        holdError(error);
+      }
+    }
+    loaded ??= paramsAt(
+      markets,
+      index,
+      markPricesBySymbol,
+      indexPricesBySymbol
+    );
+    let { paramsBySymbol, nextMarkPrices, nextIndexPrices } = loaded;
+    this.applySpotCollateralRegistry(spotCollaterals, activeMarkets);
+    // The HTTP response is valid; held updates are consumed from here on.
+    this.pendingMarkets = undefined;
+    this.pendingMarkPrices = new Map();
+    this.pendingIndexPrices = new Map();
+    this.pendingSpotCollaterals = undefined;
+    this.pendingSpotCollateralStats = undefined;
+    this.pendingOracleThresholds = new Map();
+    // Held thresholds are newer than the HTTP registry; record them before
+    // the held registry and stats replay, which skip updates older than the
+    // registry slot.
+    for (const [assetIndex, threshold] of pendingOracleThresholds) {
+      setOracleThreshold(this.oracleThresholds, assetIndex, threshold);
+    }
+    this.lastSpotCollaterals = withoutDisabledOracles(
+      this.lastSpotCollaterals,
+      disabledOracleAssets(this.oracleThresholds),
+      this.disabledSpotCollaterals
+    );
+
+    if (
+      Object.keys(pendingMarkPrices).length > 0 ||
+      Object.keys(pendingIndexPrices).length > 0
+    ) {
+      try {
+        ({ paramsBySymbol, nextMarkPrices, nextIndexPrices } = paramsAt(
+          activeMarkets,
+          index,
+          {
+            ...nextMarkPrices,
+            ...pricesForMarkets(index, pendingMarkPrices),
+          },
+          {
+            ...nextIndexPrices,
+            ...pricesForMarkets(index, pendingIndexPrices),
+          }
+        ));
+      } catch (error) {
+        holdError(error);
+      }
+    }
+    if (pendingSpotCollaterals) {
+      try {
+        this.applySpotCollateralRegistry(pendingSpotCollaterals, activeMarkets);
+      } catch (error) {
+        holdError(error);
+      }
+    }
+    if (pendingSpotCollateralStats) {
+      this.applySpotCollateralStats(pendingSpotCollateralStats);
+    }
+
+    this.setMarkets(activeMarkets);
     this.lastMarkPrices = nextMarkPrices;
     this.lastIndexPrices = nextIndexPrices;
-    return this.updateSnapshot(
+    const snapshot = this.updateSnapshot(
       paramsBySymbol,
       this.lastSpotCollaterals,
       marketsResponse.slot
     );
+    if (pendingError) {
+      throw pendingError;
+    }
+    return snapshot;
   }
 
   private updateSnapshot(
@@ -811,3 +1509,53 @@ export class MarginMarketParamsStore<
     return snapshot;
   }
 }
+
+/**
+ * Spot collateral margin params from an exchange snapshot — the `exchange`
+ * WebSocket snapshot or `PhoenixExchangeMetadata.snapshot()`, whether backed
+ * by the API or by RPC. Perp-linked assets resolve their pricing market
+ * through the snapshot's markets.
+ */
+export const spotCollateralParamsFromExchangeSnapshot = (
+  snapshot: Pick<ExchangeSnapshotView, "markets" | "spotCollaterals">
+): SpotCollateralParams[] =>
+  spotCollateralParamsFromAssets(
+    { assets: [...(snapshot.spotCollaterals ?? [])] },
+    new Map(snapshot.markets.map((market) => [market.assetId, market.symbol]))
+  );
+
+export interface SpotCollateralParamsFromOnChainInput {
+  globalConfig: GlobalConfiguration;
+  perpAssetMap: PerpAssetMap;
+  /**
+   * Perp market symbol by asset id, used to price perp-linked assets. Defaults
+   * to the market symbols registered in `perpAssetMap`. Pass the symbols your
+   * price source keys on (for example `marketStatsV2` symbols) when they
+   * differ.
+   */
+  marketsByAssetId?: PerpSymbolsByAssetId;
+}
+
+/**
+ * Spot collateral margin params decoded straight from the
+ * `GlobalConfiguration` and `PerpAssetMap` accounts, for integrators that read
+ * exchange configuration over RPC instead of the `exchange` stream.
+ *
+ * `currGlobalBalance` is as of the account read; apply `spotCollateralStats`
+ * updates (or re-read the accounts) to keep exchange-wide deposit headroom
+ * current. The margin discount depends only on the trader's own balance
+ * against `maxGlobalBalance`.
+ */
+export const spotCollateralParamsFromOnChain = ({
+  globalConfig,
+  perpAssetMap,
+  marketsByAssetId,
+}: SpotCollateralParamsFromOnChainInput): SpotCollateralParams[] => {
+  const symbols = perpSymbolsByAssetId(perpAssetMap, marketsByAssetId);
+  return spotCollateralParamsFromAssets(
+    {
+      assets: collateralAssetsFromOnChain(globalConfig, perpAssetMap, symbols),
+    },
+    symbols
+  );
+};

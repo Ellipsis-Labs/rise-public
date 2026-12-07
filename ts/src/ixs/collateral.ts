@@ -84,6 +84,7 @@ export const buildWithdrawFundsIxResolved = (
     globalTraderIndex: params.exchange.globalTraderIndex,
     activeTraderBuffer: params.exchange.activeTraderBuffer,
     amount: params.amount,
+    withFee: params.withFee,
   });
 
 export const buildTransferCollateralIxResolved = (
@@ -261,6 +262,7 @@ export const buildWithdrawIxsResolved = (
       destinationTokenAccount: params.trader.phoenixTokenAccount,
     },
     amount: params.amount,
+    withFee: params.withFee,
   });
   const emberWithdraw = buildEmberWithdrawIxResolved({
     exchange: {

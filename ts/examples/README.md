@@ -139,6 +139,90 @@ bun examples/11-accept-escrow-request.ts <RECEIVER_AUTHORITY> <SENDER_AUTHORITY>
 For a delegated trader, pass the position authority as `RECEIVER_WALLET`; it
 signs in place of `RECEIVER_AUTHORITY`.
 
+## Multicollateral
+
+Examples 12–17 read `PHOENIX_API_URL` (default `https://perp-api.phoenix.trade`);
+13 also reads `SOLANA_RPC_URL`. Examples 14–16 only build instructions or
+transactions and print a summary: nothing is signed or sent. Sign and send
+them with your own wallet.
+
+### 12-multicollateral-margin-live.ts
+
+Live cross and isolated margin for every subaccount from the `exchange`,
+`spotCollateralStats`, `marketStatsV2`, and `traderState` streams: buying
+power, spot margin discounts, maximum withdrawable spot collateral, and
+liquidation prices.
+
+```bash
+bun examples/12-multicollateral-margin-live.ts <AUTHORITY> [TRADER_PDA_INDEX] [--watch]
+```
+
+### 13-multicollateral-rpc-hybrid.ts
+
+Live margin with exchange configuration and the spot collateral registry read
+from the `GlobalConfiguration` and `PerpAssetMap` accounts over RPC, plus the
+`traderState` and `marketStatsV2` streams. `--no-stats` drops
+`spotCollateralStats`. Without `--refresh-ms` it prints margin once and exits;
+with `--refresh-ms MS` it keeps running, re-reads the accounts every `MS`
+milliseconds, and prints margin as inputs change until Ctrl-C.
+
+```bash
+bun examples/13-multicollateral-rpc-hybrid.ts <AUTHORITY> [TRADER_PDA_INDEX] [--isolated N] [--no-stats] [--refresh-ms MS]
+```
+
+### 14-deposit-and-sweep-collateral.ts
+
+Checks per-trader and global headroom, builds a SOL or SPL deposit sized to
+it, and builds the excess sweep (sync, then withdraw what stays uncounted).
+
+```bash
+bun examples/14-deposit-and-sweep-collateral.ts <AUTHORITY> <SOL|MINT> <AMOUNT_NATIVE_UNITS> [SUBACCOUNT_INDEX]
+```
+
+### 15-isolated-subaccount-multicollateral.ts
+
+Isolated subaccount lifecycle: fund with SOL (and optionally an SPL token) and
+place an order, read live isolated margin and liquidation price, close and
+sweep everything back to subaccount 0, then withdraw.
+
+```bash
+bun examples/15-isolated-subaccount-multicollateral.ts <AUTHORITY> <SYMBOL> <SUBACCOUNT_INDEX> <SOL_LAMPORTS> [SPL_MINT SPL_AMOUNT]
+```
+
+Optional environment:
+
+- `FLIGHT_BUILDER_AUTHORITY`: route orders through Flight with this builder.
+  The opening limit order and the reduce-only close become Flight proxy
+  instructions that pay the builder fee; spot collateral transfers, sweeps,
+  and the withdrawal stay native Phoenix instructions. Unset, every
+  instruction is native Phoenix and no builder fee is charged.
+- `FLIGHT_FEE_BPS_OVERRIDE`: builder fee in basis points for Flight's
+  fee-override proxy instruction. Requires `FLIGHT_BUILDER_AUTHORITY`.
+
+```bash
+FLIGHT_BUILDER_AUTHORITY=<BUILDER_AUTHORITY> FLIGHT_FEE_BPS_OVERRIDE=5 \
+  bun examples/15-isolated-subaccount-multicollateral.ts <AUTHORITY> <SYMBOL> <SUBACCOUNT_INDEX> <SOL_LAMPORTS>
+```
+
+### 16-swap-collateral.ts
+
+Pre-flight margin check with `projectCollateralSwap` and
+`isCollateralSwapAllowed`, then `buildValidatedSwapTransaction`, for any pair
+of USDC, SOL, and SPL collateral in subaccount 0.
+
+```bash
+bun examples/16-swap-collateral.ts <AUTHORITY> <usdc|sol|MINT> <usdc|sol|MINT> <AMOUNT_IN_NATIVE_UNITS> [MIN_OUT_NATIVE_UNITS]
+```
+
+### 17-collateral-history-v2.ts
+
+Accepted collateral from `GET /v1/collateral/assets`, paginated collateral
+history V2 with optional subaccount and category filters, and lifetime totals.
+
+```bash
+bun examples/17-collateral-history-v2.ts <USER_PUBKEY> [--subaccount N] [--category CATEGORY] [--max-pages N]
+```
+
 ## Larger Demos
 
 ### phoenix-client-example.ts

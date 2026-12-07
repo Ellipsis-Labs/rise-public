@@ -33,16 +33,56 @@ export interface SdkLocalnetSigners {
   byAddress: Map<string, TransactionSigner>;
 }
 
+/**
+ * Optional risk and oracle parameters for a local spot collateral asset.
+ * Omitted fields use the localnet defaults: caps of one million (per trader)
+ * and ten million (global) whole tokens, a flat 20% margin discount, a 5%
+ * liquidation discount, 5 bps slippage, a 100-token liquidation size, 10 USD
+ * buffers, and a 1,000,000-slot stale threshold.
+ *
+ * Balances and sizes are native units, discounts and slippage are basis
+ * points, and the two buffers are quote lots.
+ */
+export interface CollateralConfigOptions {
+  readonly maxPerTraderBalance?: bigint;
+  readonly maxGlobalBalance?: bigint;
+  /** Margin discount at a zero balance. */
+  readonly minMarginDiscountBps?: number;
+  /** Margin discount at `maxGlobalBalance`. */
+  readonly maxMarginDiscountBps?: number;
+  readonly maxLiquidationDiscountBps?: number;
+  readonly minLiquidationSlippageBps?: number;
+  readonly maxLiquidationSize?: bigint;
+  readonly postLiquidationBuffer?: bigint;
+  readonly quoteLotCollateralShortfallBuffer?: bigint;
+  /** Slots after which the local oracle price stops valuing collateral. */
+  readonly staleThresholdSlots?: bigint;
+  /**
+   * Perp market that prices the source asset. The local asset is always
+   * priced by its own oracle at `priceUsd`; this records where it came from.
+   */
+  readonly perpMarketSymbol?: string;
+  /** Mint of the source asset. The local asset gets a fresh, mintable mint. */
+  readonly sourceMint?: string;
+}
+
 /** A locally minted SPL collateral asset with its own movable USD price. */
 export class CollateralConfig {
   public readonly symbol: string;
   public readonly decimals: number;
   public readonly priceUsd: number;
+  public readonly options?: CollateralConfigOptions;
 
-  public constructor(symbol: string, decimals: number, priceUsd: number) {
+  public constructor(
+    symbol: string,
+    decimals: number,
+    priceUsd: number,
+    options: CollateralConfigOptions = {}
+  ) {
     this.symbol = symbol;
     this.decimals = decimals;
     this.priceUsd = priceUsd;
+    this.options = options;
   }
 }
 

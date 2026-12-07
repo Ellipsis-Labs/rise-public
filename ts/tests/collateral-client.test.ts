@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { V1CollateralClient } from "@/api/collateral";
+import {
+  V1CollateralClient,
+  type CollateralHistoryPacingOptions,
+} from "@/api/collateral";
 import {
   CollateralAssetsResponseSchema,
   SpotAssetConfigSchema,
@@ -239,6 +242,65 @@ describe("V1CollateralClient collateral history v2", () => {
     ]);
   });
 
+  it("follows cursors across pages, filters each page, and stops on a page without a cursor", async () => {
+    const pages: Record<string, unknown> = {
+      first: {
+        data: [
+          { ...event, eventIndex: 1, traderSubaccountIndex: 0 },
+          { ...event, eventIndex: 2, traderSubaccountIndex: 4 },
+        ],
+        nextCursor: "page-2",
+        hasMore: true,
+      },
+      "page-2": {
+        data: [
+          { ...event, eventIndex: 3, traderSubaccountIndex: 4 },
+          {
+            ...event,
+            eventIndex: 4,
+            traderSubaccountIndex: 4,
+            category: "transfer",
+          },
+        ],
+        hasMore: false,
+      },
+    };
+    const cursors: (string | undefined)[] = [];
+    const http: HttpTransport = {
+      fetch: async (_method, _endpoint, options) => {
+        const cursor = options?.params?.nextCursor as string | undefined;
+        cursors.push(cursor);
+        return new Response(JSON.stringify(pages[cursor ?? "first"]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    };
+    const client = new V1CollateralClient(http);
+
+    const events = await client.getAllUserCollateralHistoryV2("user", {
+      pageSize: 2,
+      subaccountIndex: 4,
+      category: "withdrawal",
+      pageDelayMs: 0,
+      pageJitterMs: 0,
+    });
+    expect(events.map((row) => row.eventIndex)).toEqual([2, 3]);
+    expect(cursors).toEqual([undefined, "page-2"]);
+
+    // A server claiming more pages without a cursor would otherwise refetch
+    // the first page forever.
+    pages.first = { data: [], hasMore: true };
+    await expect(
+      client.getAllTraderCollateralHistoryV2("authority")
+    ).rejects.toThrow("without a nextCursor");
+    await expect(
+      client.getAllTraderCollateralHistory("authority", 2, undefined, {
+        pageDelayMs: 0,
+        pageJitterMs: 0,
+      })
+    ).rejects.toThrow("without a nextCursor");
+  });
   it("preserves signed, zero, and unavailable values alongside legacy events", async () => {
     const data = [
       { ...event, valueUsd: -31.25 },
@@ -271,6 +333,183 @@ describe("V1CollateralClient collateral history v2", () => {
     await expect(
       client.getUserCollateralHistoryV2("user", { limit: 1 })
     ).rejects.toThrow();
+  });
+});
+
+describe("V1CollateralClient collateral history pacing", () => {
+  const v2Event = {
+    slot: 1,
+    slotIndex: 0,
+    eventIndex: 0,
+    traderPdaIndex: 0,
+    traderSubaccountIndex: 0,
+    assetIndex: 4_294_901_760,
+    symbol: "SOL",
+    category: "deposit",
+    amount: 1,
+    balanceAfter: 1,
+    excess: 0,
+    timestamp: "2026-09-01T00:00:00Z",
+  };
+
+  /** Serves `pageCount` pages linked by cursors `"1"`, `"2"`, ... */
+  const pagedTransport = (pageCount: number) => {
+    const cursors: (string | undefined)[] = [];
+    const http: HttpTransport = {
+      fetch: async (_method, endpoint, options) => {
+        const cursor = options?.params?.nextCursor as string | undefined;
+        cursors.push(cursor);
+        const next = Number(cursor ?? "0") + 1;
+        const hasMore = next < pageCount;
+        const row = endpoint.endsWith("-v2")
+          ? v2Event
+          : { ...v2Event, eventType: "deposit", collateralAfter: 1 };
+        return Response.json({
+          data: [row],
+          hasMore,
+          nextCursor: hasMore ? String(next) : null,
+        });
+      },
+    };
+    return { http, cursors };
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [
+      "V1",
+      (client: V1CollateralClient, pacing: CollateralHistoryPacingOptions) =>
+        client.getAllUserCollateralHistory("user", 1, undefined, pacing),
+    ],
+    [
+      "V2",
+      (client: V1CollateralClient, pacing: CollateralHistoryPacingOptions) =>
+        client.getAllUserCollateralHistoryV2("user", {
+          pageSize: 1,
+          ...pacing,
+        }),
+    ],
+  ])(
+    "%s scans wait the default delay plus jitter between pages and never after the last",
+    async (_label, scan) => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      const { http, cursors } = pagedTransport(3);
+      const done = vi.fn();
+      void scan(new V1CollateralClient(http), {}).then(done);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cursors).toEqual([undefined]);
+      await vi.advanceTimersByTimeAsync(149);
+      expect(cursors).toEqual([undefined]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cursors).toEqual([undefined, "1"]);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(cursors).toEqual([undefined, "1", "2"]);
+      // The last page resolves without scheduling another wait.
+      expect(done).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
+
+  it("does not wait after a single page or once maxPages is reached", async () => {
+    vi.useFakeTimers();
+    const single = pagedTransport(1);
+    const singleDone = vi.fn();
+    void new V1CollateralClient(single.http)
+      .getAllUserCollateralHistory("user")
+      .then(singleDone);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(singleDone).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const capped = pagedTransport(5);
+    const cappedDone = vi.fn();
+    void new V1CollateralClient(capped.http)
+      .getAllUserCollateralHistoryV2("user", {
+        maxPages: 2,
+        pageDelayMs: 10,
+        pageJitterMs: 0,
+      })
+      .then(cappedDone);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(capped.cursors).toEqual([undefined, "1"]);
+    expect(cappedDone).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY])(
+    "rejects maxPages %s before fetching the first page",
+    async (maxPages) => {
+      // `page + 1 >= NaN` is never true, so NaN would scan every page.
+      const { http, cursors } = pagedTransport(3);
+      await expect(
+        new V1CollateralClient(http).getAllUserCollateralHistoryV2("user", {
+          maxPages,
+        })
+      ).rejects.toThrow(RangeError);
+      expect(cursors).toEqual([]);
+    }
+  );
+
+  it("rejects with the abort reason during the wait without fetching the next page", async () => {
+    const controller = new AbortController();
+    const addSpy = vi.spyOn(controller.signal, "addEventListener");
+    const removeSpy = vi.spyOn(controller.signal, "removeEventListener");
+    // Completed waits must not leave abort listeners on a long-lived signal.
+    await new V1CollateralClient(
+      pagedTransport(3).http
+    ).getAllUserCollateralHistoryV2("user", {
+      pageDelayMs: 1,
+      pageJitterMs: 0,
+      signal: controller.signal,
+    });
+    expect(addSpy).toHaveBeenCalledTimes(2);
+    expect(removeSpy).toHaveBeenCalledTimes(2);
+    addSpy.mockClear();
+
+    const { http, cursors } = pagedTransport(3);
+    const reason = new Error("stop");
+    const scan = new V1CollateralClient(http).getAllTraderCollateralHistoryV2(
+      "authority",
+      { pageDelayMs: 60_000, pageJitterMs: 0, signal: controller.signal }
+    );
+    await vi.waitFor(() => expect(addSpy).toHaveBeenCalledTimes(1));
+    controller.abort(reason);
+
+    await expect(scan).rejects.toBe(reason);
+    expect(cursors).toEqual([undefined]);
+
+    await expect(
+      new V1CollateralClient(http).getAllTraderPdaCollateralHistory(
+        "pda",
+        1,
+        undefined,
+        { signal: controller.signal }
+      )
+    ).rejects.toBe(reason);
+    expect(cursors).toEqual([undefined]);
+  });
+
+  it.each([
+    { pageDelayMs: -1 },
+    { pageDelayMs: Number.NaN },
+    { pageJitterMs: -1 },
+    { pageJitterMs: Number.POSITIVE_INFINITY },
+  ])("rejects invalid pacing %o before fetching", async (pacing) => {
+    const fetch = vi.fn<HttpTransport["fetch"]>();
+    const client = new V1CollateralClient({ fetch });
+    await expect(
+      client.getAllTraderCollateralHistory("authority", 1, undefined, pacing)
+    ).rejects.toThrow(/must be a finite number >= 0/);
+    await expect(
+      client.getAllTraderPdaCollateralHistoryV2("pda", pacing)
+    ).rejects.toThrow(/must be a finite number >= 0/);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

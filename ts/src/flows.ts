@@ -27,6 +27,7 @@ import { buildReallocTraderIx } from "@/core/ixBuilders/ReallocTrader";
 import { buildSyncSpotIx } from "@/core/ixBuilders/Spot";
 import { buildTransferSolIx } from "@/core/ixBuilders/SystemTransferSol";
 import {
+  buildCancelAll,
   buildDepositFunds,
   buildEmberDeposit,
   buildEmberWithdraw,
@@ -43,6 +44,7 @@ import {
   type MarketAddress,
   type MintAddress,
   type PerpAssetMapAddress,
+  baseLots,
   quoteLots,
   Side,
   type Symbol,
@@ -55,6 +57,7 @@ import {
 } from "@/primitives";
 import {
   getAssociatedTokenAccountAddress,
+  getPhoenixConditionalOrdersAddress,
   getPhoenixPermissionAddress,
   getPhoenixSplineCollectionAddress,
   getPhoenixTraderSubaccountAddress,
@@ -68,6 +71,12 @@ import {
 import { orderPriceUsdToTicksWithMarketParams } from "@/units";
 import { address, type Address } from "@solana/kit";
 import { buildPlaceLimitOrderIx } from "./core/ixBuilders/PlaceLimitOrder";
+import { buildCreateConditionalOrdersAccountIx } from "./core/ixBuilders/CreateConditionalOrdersAccount";
+import { buildPlaceLimitOrderWithConditionalsIx } from "./core/ixBuilders/PlaceLimitOrderWithConditionals";
+import {
+  normalizeTriggerOrderParams,
+  type TriggerOrderParamsInput,
+} from "./conditionalOrders";
 import { buildPlaceMarketOrderIx } from "./core/ixBuilders/PlaceMarketOrder";
 import {
   buildPlaceMultiLimitOrderIx,
@@ -82,6 +91,12 @@ import {
   type ScaleOrderLevel,
 } from "./scaleOrders";
 import { isFlightClient } from "./flight/client.js";
+import {
+  buildSpotCollateralFundingIxs,
+  buildSpotCollateralSweepToParentIxs,
+  type SpotCollateralFlowAsset,
+  type SpotCollateralTransferLeg,
+} from "./spotCollateralFlows";
 
 const ALLOW_ESCROW_REQUEST_PERMISSION = 1n << 8n;
 
@@ -237,6 +252,9 @@ const resolveFlowPayer = (params: {
 interface BaseWithdrawFlowParams {
   authority: Authority;
   amount: bigint;
+  /** Charge the configured withdrawal fee from quote collateral
+   * (`WithdrawFundsWithFee`). Defaults to `false`. */
+  withFee?: boolean;
 }
 
 type SponsoredWithdrawFlowParams = BaseWithdrawFlowParams &
@@ -267,7 +285,17 @@ export interface WithdrawFlowResult {
 
 export interface TransferCollateralFlowParams {
   authority: Authority;
+  /** Signs the transfer instead of `authority`: either the trader's
+   * registered position authority or a key delegated through a permission
+   * account (see `permissionAddress`). */
   positionAuthority?: Authority;
+  /**
+   * Permission account for a `positionAuthority` delegated through a
+   * permission account: `getPhoenixPermissionAddress(authority,
+   * positionAuthority)`. Omit it when `positionAuthority` is the trader's
+   * registered position authority, which needs none. Not derived
+   * automatically, since the two cases cannot be told apart offline.
+   */
   permissionAddress?: Address;
   traderPdaIndex?: number;
   srcSubaccountIndex: number;
@@ -307,15 +335,58 @@ export interface PlaceLimitOrderFlowParams {
   slide?: boolean;
   skipTransferToParent?: boolean;
   targetLeverageBps?: bigint;
+  /**
+   * Isolated only: native SOL or SPL spot collateral moved from subaccount 0
+   * into the isolated subaccount before the order, alongside any USDC
+   * `transferAmount`. Unless `skipTransferToParent` is set, the same assets
+   * are swept back after the order, which is a no-op while the child holds a
+   * position or orders.
+   */
+  spotCollateralTransfers?: SpotCollateralTransferLeg[];
+  /**
+   * Permission account authorizing `positionAuthority` to move collateral
+   * between subaccounts. Required for funding transfers a position authority
+   * signs.
+   */
+  permissionAddress?: Address;
+  /**
+   * Pays rent for `ReallocTrader` and spot custody ATAs. Defaults to the
+   * signer: `positionAuthority` when set, otherwise `authority`.
+   */
+  payer?: Authority;
+  /**
+   * Isolated only: sync parent (cross) state into the child before funding
+   * it, as `buildPlaceMultiLimitOrderFlow` does.
+   */
+  syncParentToChild?: boolean;
+  /**
+   * Isolated only, with an explicit `subaccountIndex`: check whether the
+   * subaccount exists and, when it does not, register it and sync parent →
+   * child before funding. Needs a client with `accountExists`. Without
+   * `subaccountIndex`, an isolated order always picks or registers its child
+   * this way when the client has `accountExists`.
+   */
+  registerIfMissing?: boolean;
 }
 
 export interface PlaceLimitOrderFlowInstructions {
+  /** Isolated-only: registers the child subaccount when it does not exist yet. */
+  registerTrader?: InstructionsWithAccountsAndData;
+  /**
+   * Isolated-only, with `syncParentToChild` or a registered child: syncs
+   * parent state into the child.
+   */
+  syncParentToChild?: InstructionsWithAccountsAndData;
   /** Isolated-only: reserves a map entry on the child before funding it. */
   reallocTrader?: InstructionsWithAccountsAndData;
   transferCollateral?: InstructionsWithAccountsAndData;
+  /** Spot collateral funding legs, in `spotCollateralTransfers` order. */
+  transferSpotCollateral?: InstructionsWithAccountsAndData[];
   placeLimitOrder: InstructionsWithAccountsAndData;
   withdrawToTargetLeverage?: InstructionsWithAccountsAndData;
   transferCollateralChildToParent?: InstructionsWithAccountsAndData;
+  /** Spot collateral sweeps back to subaccount 0. */
+  transferSpotCollateralChildToParent?: InstructionsWithAccountsAndData[];
 }
 
 export interface PlaceLimitOrderFlowResult {
@@ -340,20 +411,113 @@ export interface PlaceMarketOrderFlowParams {
   minQuoteLotsToFill?: QuoteLots;
   skipTransferToParent?: boolean;
   targetLeverageBps?: bigint;
+  /**
+   * Isolated only: native SOL or SPL spot collateral moved from subaccount 0
+   * into the isolated subaccount before the order, alongside any USDC
+   * `transferAmount`. Unless `skipTransferToParent` is set, the same assets
+   * are swept back after the order, which is a no-op while the child holds a
+   * position or orders.
+   */
+  spotCollateralTransfers?: SpotCollateralTransferLeg[];
+  /**
+   * Permission account authorizing `positionAuthority` to move collateral
+   * between subaccounts. Required for funding transfers a position authority
+   * signs.
+   */
+  permissionAddress?: Address;
+  /**
+   * Pays rent for `ReallocTrader` and spot custody ATAs. Defaults to the
+   * signer: `positionAuthority` when set, otherwise `authority`.
+   */
+  payer?: Authority;
+  /**
+   * Isolated only: sync parent (cross) state into the child before funding
+   * it, as `buildPlaceMultiLimitOrderFlow` does.
+   */
+  syncParentToChild?: boolean;
+  /**
+   * Isolated only, with an explicit `subaccountIndex`: check whether the
+   * subaccount exists and, when it does not, register it and sync parent →
+   * child before funding. Needs a client with `accountExists`. Without
+   * `subaccountIndex`, an isolated order always picks or registers its child
+   * this way when the client has `accountExists`.
+   */
+  registerIfMissing?: boolean;
 }
 
 export interface PlaceMarketOrderFlowInstructions {
+  /** Isolated-only: registers the child subaccount when it does not exist yet. */
+  registerTrader?: InstructionsWithAccountsAndData;
+  /**
+   * Isolated-only, with `syncParentToChild` or a registered child: syncs
+   * parent state into the child.
+   */
+  syncParentToChild?: InstructionsWithAccountsAndData;
   /** Isolated-only: reserves a map entry on the child before funding it. */
   reallocTrader?: InstructionsWithAccountsAndData;
   transferCollateral?: InstructionsWithAccountsAndData;
+  /** Spot collateral funding legs, in `spotCollateralTransfers` order. */
+  transferSpotCollateral?: InstructionsWithAccountsAndData[];
   placeMarketOrder: InstructionsWithAccountsAndData;
   withdrawToTargetLeverage?: InstructionsWithAccountsAndData;
   transferCollateralChildToParent?: InstructionsWithAccountsAndData;
+  /** Spot collateral sweeps back to subaccount 0. */
+  transferSpotCollateralChildToParent?: InstructionsWithAccountsAndData[];
 }
 
 export interface PlaceMarketOrderFlowResult {
   instructions: InstructionsWithAccountsAndData[];
   named: PlaceMarketOrderFlowInstructions;
+  subaccountIndex: number;
+}
+
+/**
+ * A limit order with attached take-profit / stop-loss triggers, plus the
+ * isolated funding and sweep options of `PlaceLimitOrderFlowParams`. The
+ * program rejects reduce-only orders with attached triggers. Build the
+ * triggers with `buildTakeProfitStopLossTriggerOrders`; at least one is
+ * required.
+ */
+export interface PlaceLimitOrderWithConditionalsFlowParams extends Omit<
+  PlaceLimitOrderFlowParams,
+  "isReduceOnly"
+> {
+  greaterTriggerOrder?: TriggerOrderParamsInput | null;
+  lessTriggerOrder?: TriggerOrderParamsInput | null;
+  /**
+   * Create the trader's conditional orders account before the placement,
+   * which fails without it. `payer` pays its rent. When omitted, the flow
+   * creates it for a child it registers, and otherwise when the client has
+   * `accountExists` and the account is missing. `false` never creates it.
+   */
+  createConditionalOrdersAccount?: boolean;
+}
+
+export interface PlaceLimitOrderWithConditionalsFlowInstructions {
+  /** Isolated-only: registers the child subaccount when it does not exist yet. */
+  registerTrader?: InstructionsWithAccountsAndData;
+  /**
+   * Isolated-only, with `syncParentToChild` or a registered child: syncs
+   * parent state into the child.
+   */
+  syncParentToChild?: InstructionsWithAccountsAndData;
+  /** Isolated-only: reserves a map entry on the child before funding it. */
+  reallocTrader?: InstructionsWithAccountsAndData;
+  transferCollateral?: InstructionsWithAccountsAndData;
+  /** Spot collateral funding legs, in `spotCollateralTransfers` order. */
+  transferSpotCollateral?: InstructionsWithAccountsAndData[];
+  /** Creates the trader's conditional orders account when it is missing. */
+  createConditionalOrdersAccount?: InstructionsWithAccountsAndData;
+  placeLimitOrderWithConditionals: InstructionsWithAccountsAndData;
+  withdrawToTargetLeverage?: InstructionsWithAccountsAndData;
+  transferCollateralChildToParent?: InstructionsWithAccountsAndData;
+  /** Spot collateral sweeps back to subaccount 0. */
+  transferSpotCollateralChildToParent?: InstructionsWithAccountsAndData[];
+}
+
+export interface PlaceLimitOrderWithConditionalsFlowResult {
+  instructions: InstructionsWithAccountsAndData[];
+  named: PlaceLimitOrderWithConditionalsFlowInstructions;
   subaccountIndex: number;
 }
 
@@ -363,9 +527,8 @@ export interface PlaceMultiLimitOrderFlowParams {
   /**
    * Sponsor fee payer. Isolated-only: when a fresh child subaccount must be
    * registered, this account pays the trader-account rent and signs the
-   * register instruction (matching the backend `place-isolated-*` endpoints).
-   * Defaults to `authority` — which fails for sponsored + delegated sessions,
-   * where neither the sponsor nor the delegate can sign for `authority`.
+   * register instruction (matching the backend `place-isolated-*` endpoints)
+   * unless `payer` is set.
    */
   feePayer?: Authority | null;
   symbol: Symbol;
@@ -375,6 +538,26 @@ export interface PlaceMultiLimitOrderFlowParams {
   marginType: MarginType;
   /** Collateral to move into the isolated child before placing (cross ignores). */
   transferAmount?: bigint;
+  /**
+   * Isolated only: native SOL or SPL spot collateral moved from subaccount 0
+   * into the child in the first batch, after any USDC `transferAmount`.
+   * Unless `skipTransferToParent` is set, the same assets are swept back in
+   * the last batch, which is a no-op while the child holds a position or
+   * orders.
+   */
+  spotCollateralTransfers?: SpotCollateralTransferLeg[];
+  /**
+   * Permission account authorizing `positionAuthority` to move collateral
+   * between subaccounts. Required for funding transfers a position authority
+   * signs.
+   */
+  permissionAddress?: Address;
+  /**
+   * Pays rent for and signs `RegisterTrader`, and pays rent for
+   * `ReallocTrader` and spot custody ATAs. Defaults to `feePayer` when set,
+   * otherwise the signer: `positionAuthority` when set, otherwise `authority`.
+   */
+  payer?: Authority;
   subaccountIndex?: number;
   pdaIndex?: number;
   slide?: boolean;
@@ -422,9 +605,13 @@ export interface PlaceMultiLimitOrderFlowBatchInstructions {
   /** Isolated-only: reserves a map entry on the child before funding it. */
   reallocTrader?: InstructionsWithAccountsAndData;
   transferCollateral?: InstructionsWithAccountsAndData;
+  /** Spot collateral funding legs, in `spotCollateralTransfers` order. */
+  transferSpotCollateral?: InstructionsWithAccountsAndData[];
   placeMultiLimitOrder: InstructionsWithAccountsAndData;
   withdrawToTargetLeverage?: InstructionsWithAccountsAndData;
   transferCollateralChildToParent?: InstructionsWithAccountsAndData;
+  /** Spot collateral sweeps back to subaccount 0. */
+  transferSpotCollateralChildToParent?: InstructionsWithAccountsAndData[];
 }
 
 /**
@@ -449,6 +636,16 @@ export interface PlaceMultiLimitOrderFlowResult {
   batches: PlaceMultiLimitOrderFlowBatch[];
   subaccountIndex: number;
 }
+
+const uniqueSpotAssets = (
+  legs: readonly SpotCollateralTransferLeg[]
+): SpotCollateralFlowAsset[] => {
+  const byKey = new Map<string, SpotCollateralFlowAsset>();
+  for (const { asset } of legs) {
+    byKey.set(asset === "SOL" ? "SOL" : asset.mint, asset);
+  }
+  return [...byKey.values()];
+};
 
 const validatePlaceMarketOrderFlowMinimums = ({
   numBaseLots,
@@ -910,7 +1107,7 @@ export const buildWithdrawFlow = async (
   params: WithdrawFlowParams,
   client: PhoenixInstructionClient
 ): Promise<WithdrawFlowResult> => {
-  const { authority, amount } = params;
+  const { authority, amount, withFee = false } = params;
   const { canonicalTokenMintKey: phoenixMint } =
     await fetchRequiredAccounts(client);
 
@@ -934,7 +1131,7 @@ export const buildWithdrawFlow = async (
       owner: authority,
       mint: client.addresses.usdcMintAddress,
     }),
-    buildWithdrawFunds({ authority, amount }, client),
+    buildWithdrawFunds({ authority, amount, withFee }, client),
     buildEmberWithdraw({ authority, amount }, client),
   ]);
 
@@ -1039,6 +1236,26 @@ const resolveSubaccount = async (
     );
   }
 
+  if (explicitSubaccountIndex !== undefined) {
+    if (marginType === MarginType.Cross && explicitSubaccountIndex !== 0) {
+      throw new Error(
+        `Cross margin orders use subaccountIndex 0; got ${explicitSubaccountIndex}`
+      );
+    }
+    if (
+      marginType === MarginType.Isolated &&
+      !(
+        Number.isInteger(explicitSubaccountIndex) &&
+        explicitSubaccountIndex >= 1 &&
+        explicitSubaccountIndex <= 255
+      )
+    ) {
+      throw new Error(
+        `Isolated margin orders need an isolated subaccountIndex (1..=255); got ${explicitSubaccountIndex}`
+      );
+    }
+  }
+
   if (
     marginType === MarginType.Isolated &&
     explicitSubaccountIndex === undefined &&
@@ -1083,6 +1300,342 @@ const resolveSubaccount = async (
     assetId,
     marketAccount,
   };
+};
+
+/**
+ * Whether a single-order flow's client also implements `accountExists`,
+ * which lets an isolated flow pick or register its child subaccount. Without
+ * it, an omitted isolated `subaccountIndex` resolves to an existing
+ * subaccount only.
+ */
+const canCheckAccountExistence = <C extends PhoenixInstructionClient>(
+  client: C
+): client is C & PhoenixAccountExistenceClient =>
+  typeof (client as Partial<PhoenixAccountExistenceClient>).accountExists ===
+  "function";
+
+/**
+ * Resolve the subaccount of a single-order flow and whether it must be
+ * registered first. An isolated order without `subaccountIndex` allocates a
+ * child like `buildPlaceMultiLimitOrderFlow`; an explicit index is checked
+ * for existence only with `registerIfMissing`.
+ */
+const resolveOrderFlowSubaccount = async (
+  client: PhoenixInstructionClient,
+  perpAssetMapKey: PerpAssetMapAddress,
+  params: {
+    authority: Authority;
+    marketSymbol: Symbol;
+    marginType: MarginType;
+    explicitSubaccountIndex: number | undefined;
+    fundingAmount: bigint | undefined;
+    pdaIndex: number;
+    registerIfMissing: boolean;
+  }
+): Promise<{
+  subaccountIndex: number;
+  subaccountAddress: TraderAddress;
+  marketAccount: MarketAddress;
+  needsRegistration: boolean;
+}> => {
+  const {
+    authority,
+    marketSymbol,
+    marginType,
+    explicitSubaccountIndex,
+    fundingAmount,
+    pdaIndex,
+  } = params;
+  const isIsolated = marginType === MarginType.Isolated;
+
+  if (
+    isIsolated &&
+    explicitSubaccountIndex === undefined &&
+    canCheckAccountExistence(client)
+  ) {
+    if (fundingAmount === undefined) {
+      throw new Error(
+        "transfer_amount is required for isolated accounts when subaccount_index is not specified. This ensures you have sufficient margin for your position."
+      );
+    }
+    const metadata = await resolveMarketMetadata(
+      marketSymbol,
+      perpAssetMapKey,
+      client
+    );
+    const allocation = await allocateIsolatedSubaccount(
+      client,
+      authority,
+      pdaIndex,
+      metadata.assetId
+    );
+    return {
+      subaccountIndex: allocation.index,
+      subaccountAddress: allocation.address,
+      marketAccount: metadata.marketAccount,
+      needsRegistration: allocation.needsRegistration,
+    };
+  }
+
+  const resolved = await resolveSubaccount(
+    client,
+    perpAssetMapKey,
+    authority,
+    marketSymbol,
+    marginType,
+    explicitSubaccountIndex,
+    fundingAmount,
+    pdaIndex
+  );
+  let needsRegistration = false;
+  if (
+    params.registerIfMissing &&
+    isIsolated &&
+    explicitSubaccountIndex !== undefined &&
+    resolved.subaccountIndex > 0
+  ) {
+    if (!canCheckAccountExistence(client)) {
+      throw new Error(
+        "registerIfMissing requires a client that implements accountExists"
+      );
+    }
+    needsRegistration = !(await client.accountExists(
+      resolved.subaccountAddress
+    ));
+  }
+  return {
+    subaccountIndex: resolved.subaccountIndex,
+    subaccountAddress: resolved.subaccountAddress,
+    marketAccount: resolved.marketAccount,
+    needsRegistration,
+  };
+};
+
+interface OrderFlowSetupInstructions {
+  registerTrader?: InstructionsWithAccountsAndData;
+  syncParentToChild?: InstructionsWithAccountsAndData;
+  reallocTrader?: InstructionsWithAccountsAndData;
+  transferCollateral?: InstructionsWithAccountsAndData;
+  transferSpotCollateral?: InstructionsWithAccountsAndData[];
+}
+
+interface OrderFlowTeardownInstructions {
+  withdrawToTargetLeverage?: InstructionsWithAccountsAndData;
+  transferCollateralChildToParent?: InstructionsWithAccountsAndData;
+  transferSpotCollateralChildToParent?: InstructionsWithAccountsAndData[];
+}
+
+interface OrderFlowContext {
+  client: PhoenixInstructionClient;
+  required: Awaited<ReturnType<typeof fetchRequiredAccounts>>;
+  authority: Authority;
+  positionAuthority: Authority | undefined;
+  permissionAddress: Address | undefined;
+  payer: Authority;
+  pdaIndex: number;
+  subaccountIndex: number;
+  spotCollateralTransfers: SpotCollateralTransferLeg[];
+}
+
+/**
+ * Instructions before a single-order placement: register a new child (rent
+ * and signature from `payer`), sync parent → child, then fund it with USDC
+ * and spot collateral.
+ */
+const buildOrderFlowSetup = async (
+  context: OrderFlowContext & {
+    subaccountAddress: TraderAddress;
+    needsRegistration: boolean;
+    syncParentToChild: boolean;
+    transferAmount: bigint | undefined;
+  }
+): Promise<{
+  instructions: InstructionsWithAccountsAndData[];
+  named: OrderFlowSetupInstructions;
+}> => {
+  const {
+    client,
+    authority,
+    positionAuthority,
+    permissionAddress,
+    payer,
+    pdaIndex,
+    subaccountIndex,
+    subaccountAddress,
+    transferAmount,
+    spotCollateralTransfers,
+  } = context;
+  const instructions: InstructionsWithAccountsAndData[] = [];
+  const named: OrderFlowSetupInstructions = {};
+
+  if (context.needsRegistration) {
+    if (!canCheckAccountExistence(client)) {
+      throw new Error(
+        "Registering an isolated subaccount requires a client that implements accountExists"
+      );
+    }
+    const registerIx = await buildRegisterTrader(
+      {
+        authority,
+        marginType: MarginType.Isolated,
+        traderPdaIndex: pdaIndex,
+        traderSubaccountIndex: subaccountIndex,
+        // `payer` pays rent and signs, so a sponsored session where
+        // `authority` never signs needs no extra signer. The token only
+        // selects the sponsored variant; the builder ignores it.
+        feePayer: payer,
+        sponsorshipToken: "",
+      },
+      client
+    );
+    instructions.push(registerIx);
+    named.registerTrader = registerIx;
+  }
+
+  if (
+    (context.syncParentToChild || context.needsRegistration) &&
+    subaccountIndex > 0
+  ) {
+    const syncIx = await buildSyncParentToChild(
+      {
+        traderWallet: authority,
+        traderPdaIndex: pdaIndex,
+        traderSubaccountIndex: subaccountIndex,
+      },
+      client
+    );
+    instructions.push(syncIx);
+    named.syncParentToChild = syncIx;
+  }
+
+  if (transferAmount !== undefined && transferAmount > 0n) {
+    // Funding the child can add a map entry to it; reserve the slot first.
+    // A no-op when the account already has room.
+    const reallocIx = buildReallocTraderIx({
+      ...clientPhoenixInstructionAddresses(client),
+      payer,
+      trader: authority,
+      traderAccount: subaccountAddress,
+    });
+    instructions.push(reallocIx);
+    named.reallocTrader = reallocIx;
+
+    const transferIx = await buildTransferCollateral(
+      {
+        authority,
+        positionAuthority,
+        permissionAddress,
+        srcSubaccountIndex: 0,
+        dstSubaccountIndex: subaccountIndex,
+        traderPdaIndex: pdaIndex,
+        amount: transferAmount,
+      },
+      client
+    );
+    instructions.push(transferIx);
+    named.transferCollateral = transferIx;
+  }
+
+  if (spotCollateralTransfers.length > 0) {
+    const spotIxs = await buildSpotCollateralFundingIxs(
+      {
+        authority,
+        positionAuthority,
+        permissionAddress,
+        traderPdaIndex: pdaIndex,
+        dstSubaccountIndex: subaccountIndex,
+        legs: spotCollateralTransfers,
+        payer,
+        required: context.required,
+      },
+      client
+    );
+    instructions.push(...spotIxs);
+    named.transferSpotCollateral = spotIxs;
+  }
+
+  return { instructions, named };
+};
+
+/**
+ * Instructions after a single-order placement on an isolated child: an
+ * optional leverage-targeted withdrawal, then the USDC and spot sweeps back
+ * to subaccount 0 unless `skipTransferToParent`.
+ */
+const buildOrderFlowTeardown = async (
+  context: OrderFlowContext & {
+    targetLeverageBps: bigint | undefined;
+    skipTransferToParent: boolean;
+  }
+): Promise<{
+  instructions: InstructionsWithAccountsAndData[];
+  named: OrderFlowTeardownInstructions;
+}> => {
+  const {
+    client,
+    authority,
+    positionAuthority,
+    permissionAddress,
+    payer,
+    pdaIndex,
+    subaccountIndex,
+    targetLeverageBps,
+    spotCollateralTransfers,
+  } = context;
+  const instructions: InstructionsWithAccountsAndData[] = [];
+  const named: OrderFlowTeardownInstructions = {};
+
+  if (targetLeverageBps !== undefined && subaccountIndex > 0) {
+    const withdrawToTargetLeverageIx = await buildWithdrawToTargetLeverage(
+      {
+        authority,
+        positionAuthority,
+        permissionAddress,
+        traderPdaIndex: pdaIndex,
+        childSubaccountIndex: subaccountIndex,
+        targetLeverageBps,
+      },
+      client
+    );
+    instructions.push(withdrawToTargetLeverageIx);
+    named.withdrawToTargetLeverage = withdrawToTargetLeverageIx;
+  }
+
+  if (!context.skipTransferToParent && subaccountIndex > 0) {
+    const transferToParentIx = await buildTransferCollateralChildToParent(
+      {
+        authority,
+        positionAuthority,
+        traderPdaIndex: pdaIndex,
+        childSubaccountIndex: subaccountIndex,
+      },
+      client
+    );
+    instructions.push(transferToParentIx);
+    named.transferCollateralChildToParent = transferToParentIx;
+
+    if (spotCollateralTransfers.length > 0) {
+      const sweepIxs = await buildSpotCollateralSweepToParentIxs(
+        {
+          authority,
+          positionAuthority,
+          traderPdaIndex: pdaIndex,
+          childSubaccountIndex: subaccountIndex,
+          assets: uniqueSpotAssets(spotCollateralTransfers),
+          payer,
+          // Every swept SPL asset funded the child from subaccount 0's
+          // custody ATA, so that ATA exists.
+          parentCustodyAtaPrepared: true,
+          required: context.required,
+        },
+        client
+      );
+      instructions.push(...sweepIxs);
+      named.transferSpotCollateralChildToParent = sweepIxs;
+    }
+  }
+
+  return { instructions, named };
 };
 
 /**
@@ -1164,52 +1717,50 @@ export const buildPlaceLimitOrderFlow = async (
     slide = false,
     skipTransferToParent = false,
     targetLeverageBps,
+    spotCollateralTransfers = [],
+    permissionAddress,
+    syncParentToChild = false,
+    registerIfMissing = false,
   } = params;
+  const payer = params.payer ?? positionAuthority ?? authority;
 
+  const required = await fetchRequiredAccounts(client);
   const { perpAssetMapKey, arenaAddresses, globalTraderIndexAddresses } =
-    await fetchRequiredAccounts(client);
-  const { subaccountIndex, subaccountAddress, marketAccount } =
-    await resolveSubaccount(
-      client,
-      perpAssetMapKey,
-      authority,
-      marketSymbol,
-      marginType,
-      explicitSubaccountIndex,
-      transferAmount,
-      pdaIndex
-    );
+    required;
+  const {
+    subaccountIndex,
+    subaccountAddress,
+    marketAccount,
+    needsRegistration,
+  } = await resolveOrderFlowSubaccount(client, perpAssetMapKey, {
+    authority,
+    marketSymbol,
+    marginType,
+    explicitSubaccountIndex,
+    fundingAmount:
+      transferAmount ?? (spotCollateralTransfers.length > 0 ? 0n : undefined),
+    pdaIndex,
+    registerIfMissing,
+  });
 
-  const instructions: PlaceLimitOrderFlowResult["instructions"] = [];
-  const named: PlaceLimitOrderFlowResult["named"] =
-    {} as PlaceLimitOrderFlowResult["named"];
-
-  if (transferAmount !== undefined && transferAmount > 0n) {
-    // Funding the child can add a map entry to it; reserve the slot first.
-    // A no-op when the account already has room.
-    const reallocIx = buildReallocTraderIx({
-      ...clientPhoenixInstructionAddresses(client),
-      payer: authority,
-      trader: authority,
-      traderAccount: subaccountAddress,
-    });
-    instructions.push(reallocIx);
-    named.reallocTrader = reallocIx;
-
-    const transferIx = await buildTransferCollateral(
-      {
-        authority,
-        positionAuthority,
-        srcSubaccountIndex: 0,
-        dstSubaccountIndex: subaccountIndex,
-        traderPdaIndex: pdaIndex,
-        amount: transferAmount,
-      },
-      client
-    );
-    instructions.push(transferIx);
-    named.transferCollateral = transferIx;
-  }
+  const context: OrderFlowContext = {
+    client,
+    required,
+    authority,
+    positionAuthority,
+    permissionAddress,
+    payer,
+    pdaIndex,
+    subaccountIndex,
+    spotCollateralTransfers,
+  };
+  const setup = await buildOrderFlowSetup({
+    ...context,
+    subaccountAddress,
+    needsRegistration,
+    syncParentToChild,
+    transferAmount,
+  });
 
   const splineCollection = await getPhoenixSplineCollectionAddress(
     marketAccount,
@@ -1273,41 +1824,23 @@ export const buildPlaceLimitOrderFlow = async (
       )
     : placeOrderIx;
 
-  instructions.push(maybeWrappedIx);
-  named.placeLimitOrder = maybeWrappedIx;
-
-  if (targetLeverageBps !== undefined && subaccountIndex > 0) {
-    const withdrawToTargetLeverageIx = await buildWithdrawToTargetLeverage(
-      {
-        authority,
-        positionAuthority,
-        traderPdaIndex: pdaIndex,
-        childSubaccountIndex: subaccountIndex,
-        targetLeverageBps,
-      },
-      client
-    );
-    instructions.push(withdrawToTargetLeverageIx);
-    named.withdrawToTargetLeverage = withdrawToTargetLeverageIx;
-  }
-
-  if (!skipTransferToParent && subaccountIndex > 0) {
-    const transferToParentIx = await buildTransferCollateralChildToParent(
-      {
-        authority,
-        positionAuthority,
-        traderPdaIndex: pdaIndex,
-        childSubaccountIndex: subaccountIndex,
-      },
-      client
-    );
-    instructions.push(transferToParentIx);
-    named.transferCollateralChildToParent = transferToParentIx;
-  }
+  const teardown = await buildOrderFlowTeardown({
+    ...context,
+    targetLeverageBps,
+    skipTransferToParent,
+  });
 
   return {
-    instructions,
-    named,
+    instructions: [
+      ...setup.instructions,
+      maybeWrappedIx,
+      ...teardown.instructions,
+    ],
+    named: {
+      ...setup.named,
+      placeLimitOrder: maybeWrappedIx,
+      ...teardown.named,
+    },
     subaccountIndex,
   };
 };
@@ -1332,7 +1865,12 @@ export const buildPlaceMarketOrderFlow = async (
     minQuoteLotsToFill,
     skipTransferToParent = false,
     targetLeverageBps,
+    spotCollateralTransfers = [],
+    permissionAddress,
+    syncParentToChild = false,
+    registerIfMissing = false,
   } = params;
+  const payer = params.payer ?? positionAuthority ?? authority;
 
   validatePlaceMarketOrderFlowMinimums({
     numBaseLots,
@@ -1340,50 +1878,43 @@ export const buildPlaceMarketOrderFlow = async (
     minQuoteLotsToFill,
   });
 
+  const required = await fetchRequiredAccounts(client);
   const { perpAssetMapKey, arenaAddresses, globalTraderIndexAddresses } =
-    await fetchRequiredAccounts(client);
-  const { subaccountIndex, subaccountAddress, marketAccount } =
-    await resolveSubaccount(
-      client,
-      perpAssetMapKey,
-      authority,
-      marketSymbol,
-      marginType,
-      explicitSubaccountIndex,
-      transferAmount,
-      pdaIndex
-    );
+    required;
+  const {
+    subaccountIndex,
+    subaccountAddress,
+    marketAccount,
+    needsRegistration,
+  } = await resolveOrderFlowSubaccount(client, perpAssetMapKey, {
+    authority,
+    marketSymbol,
+    marginType,
+    explicitSubaccountIndex,
+    fundingAmount:
+      transferAmount ?? (spotCollateralTransfers.length > 0 ? 0n : undefined),
+    pdaIndex,
+    registerIfMissing,
+  });
 
-  const instructions: PlaceMarketOrderFlowResult["instructions"] = [];
-  const named: PlaceMarketOrderFlowResult["named"] =
-    {} as PlaceMarketOrderFlowResult["named"];
-
-  if (transferAmount !== undefined && transferAmount > 0n) {
-    // Funding the child can add a map entry to it; reserve the slot first.
-    // A no-op when the account already has room.
-    const reallocIx = buildReallocTraderIx({
-      ...clientPhoenixInstructionAddresses(client),
-      payer: authority,
-      trader: authority,
-      traderAccount: subaccountAddress,
-    });
-    instructions.push(reallocIx);
-    named.reallocTrader = reallocIx;
-
-    const transferIx = await buildTransferCollateral(
-      {
-        authority,
-        positionAuthority,
-        srcSubaccountIndex: 0,
-        dstSubaccountIndex: subaccountIndex,
-        traderPdaIndex: pdaIndex,
-        amount: transferAmount,
-      },
-      client
-    );
-    instructions.push(transferIx);
-    named.transferCollateral = transferIx;
-  }
+  const context: OrderFlowContext = {
+    client,
+    required,
+    authority,
+    positionAuthority,
+    permissionAddress,
+    payer,
+    pdaIndex,
+    subaccountIndex,
+    spotCollateralTransfers,
+  };
+  const setup = await buildOrderFlowSetup({
+    ...context,
+    subaccountAddress,
+    needsRegistration,
+    syncParentToChild,
+    transferAmount,
+  });
 
   const splineCollection = await getPhoenixSplineCollectionAddress(
     marketAccount,
@@ -1453,41 +1984,207 @@ export const buildPlaceMarketOrderFlow = async (
       )
     : placeOrderIx;
 
-  instructions.push(maybeWrappedIx);
-  named.placeMarketOrder = maybeWrappedIx;
-
-  if (targetLeverageBps !== undefined && subaccountIndex > 0) {
-    const withdrawToTargetLeverageIx = await buildWithdrawToTargetLeverage(
-      {
-        authority,
-        positionAuthority,
-        traderPdaIndex: pdaIndex,
-        childSubaccountIndex: subaccountIndex,
-        targetLeverageBps,
-      },
-      client
-    );
-    instructions.push(withdrawToTargetLeverageIx);
-    named.withdrawToTargetLeverage = withdrawToTargetLeverageIx;
-  }
-
-  if (!skipTransferToParent && subaccountIndex > 0) {
-    const transferToParentIx = await buildTransferCollateralChildToParent(
-      {
-        authority,
-        positionAuthority,
-        traderPdaIndex: pdaIndex,
-        childSubaccountIndex: subaccountIndex,
-      },
-      client
-    );
-    instructions.push(transferToParentIx);
-    named.transferCollateralChildToParent = transferToParentIx;
-  }
+  const teardown = await buildOrderFlowTeardown({
+    ...context,
+    targetLeverageBps,
+    skipTransferToParent,
+  });
 
   return {
-    instructions,
-    named,
+    instructions: [
+      ...setup.instructions,
+      maybeWrappedIx,
+      ...teardown.instructions,
+    ],
+    named: {
+      ...setup.named,
+      placeMarketOrder: maybeWrappedIx,
+      ...teardown.named,
+    },
+    subaccountIndex,
+  };
+};
+
+/**
+ * `buildPlaceLimitOrderFlow` with take-profit / stop-loss triggers attached
+ * to the order through `PlaceLimitOrderWithConditionals`. `payer` also pays
+ * rent for the trader's conditional orders account.
+ */
+export const buildPlaceLimitOrderWithConditionalsFlow = async (
+  params: PlaceLimitOrderWithConditionalsFlowParams,
+  client: PhoenixInstructionClient
+): Promise<PlaceLimitOrderWithConditionalsFlowResult> => {
+  const {
+    authority,
+    positionAuthority,
+    symbol: marketSymbol,
+    side,
+    priceInTicks,
+    numBaseLots,
+    marginType,
+    transferAmount,
+    subaccountIndex: explicitSubaccountIndex,
+    pdaIndex = 0,
+    isPostOnly,
+    slide = false,
+    skipTransferToParent = false,
+    targetLeverageBps,
+    spotCollateralTransfers = [],
+    permissionAddress,
+    syncParentToChild = false,
+    registerIfMissing = false,
+  } = params;
+  const payer = params.payer ?? positionAuthority ?? authority;
+  const greaterTriggerOrder = normalizeTriggerOrderParams(
+    params.greaterTriggerOrder
+  );
+  const lessTriggerOrder = normalizeTriggerOrderParams(params.lessTriggerOrder);
+
+  const required = await fetchRequiredAccounts(client);
+  const { perpAssetMapKey, arenaAddresses, globalTraderIndexAddresses } =
+    required;
+  const {
+    subaccountIndex,
+    subaccountAddress,
+    marketAccount,
+    needsRegistration,
+  } = await resolveOrderFlowSubaccount(client, perpAssetMapKey, {
+    authority,
+    marketSymbol,
+    marginType,
+    explicitSubaccountIndex,
+    fundingAmount:
+      transferAmount ?? (spotCollateralTransfers.length > 0 ? 0n : undefined),
+    pdaIndex,
+    registerIfMissing,
+  });
+
+  const context: OrderFlowContext = {
+    client,
+    required,
+    authority,
+    positionAuthority,
+    permissionAddress,
+    payer,
+    pdaIndex,
+    subaccountIndex,
+    spotCollateralTransfers,
+  };
+  const setup = await buildOrderFlowSetup({
+    ...context,
+    subaccountAddress,
+    needsRegistration,
+    syncParentToChild,
+    transferAmount,
+  });
+
+  const [splineCollection, traderConditionalOrders] = await Promise.all([
+    getPhoenixSplineCollectionAddress(
+      marketAccount,
+      client.addresses.phoenixProgramAddress
+    ),
+    getPhoenixConditionalOrdersAddress({
+      traderAccount: subaccountAddress,
+      phoenixProgramAddress: client.addresses.phoenixProgramAddress,
+    }),
+  ]);
+
+  // Effective signer of the placement instruction; the Flight wrap must name
+  // the same wallet and take the position-authority path whenever it is not
+  // the owner.
+  const signer = positionAuthority ?? authority;
+
+  let createConditionalOrdersAccount = params.createConditionalOrdersAccount;
+  if (createConditionalOrdersAccount === undefined) {
+    if (needsRegistration) {
+      createConditionalOrdersAccount = true;
+    } else if (canCheckAccountExistence(client)) {
+      createConditionalOrdersAccount = !(await client.accountExists(
+        traderConditionalOrders
+      ));
+    } else {
+      createConditionalOrdersAccount = false;
+    }
+  }
+  const createConditionalOrdersAccountIx = createConditionalOrdersAccount
+    ? buildCreateConditionalOrdersAccountIx({
+        ...clientPhoenixInstructionAddresses(client),
+        payer,
+        traderWallet: signer,
+        traderAccount: subaccountAddress,
+        traderConditionalOrders,
+        capacity: 32,
+      })
+    : undefined;
+
+  const placeOrderIx = buildPlaceLimitOrderWithConditionalsIx({
+    ...clientPhoenixInstructionAddresses(client),
+    traderWallet: signer,
+    traderAccount: subaccountAddress,
+    perpAssetMap: perpAssetMapKey,
+    globalTraderIndex: globalTraderIndexAddresses,
+    activeTraderBuffer: arenaAddresses,
+    orderbook: marketAccount,
+    splineCollection,
+    payer,
+    traderConditionalOrders,
+    orderPacket: isPostOnly
+      ? {
+          __kind: "PostOnly",
+          side,
+          priceInTicks,
+          numBaseLots,
+          clientOrderId: 0n,
+          slide,
+          lastValidSlot: null,
+          orderFlags: OrderFlags.None,
+          cancelExisting: false,
+        }
+      : {
+          __kind: "Limit",
+          side,
+          priceInTicks,
+          numBaseLots,
+          selfTradeBehavior: SelfTradeBehavior.CancelProvide,
+          matchLimit: null,
+          clientOrderId: 0n,
+          lastValidSlot: null,
+          orderFlags: OrderFlags.None,
+          cancelExisting: false,
+        },
+    greaterTriggerOrder,
+    lessTriggerOrder,
+  });
+
+  const maybeWrappedIx = isFlightClient(client)
+    ? await client.tryWrapOrderInstruction(
+        placeOrderIx,
+        signer,
+        signer !== authority
+      )
+    : placeOrderIx;
+
+  const teardown = await buildOrderFlowTeardown({
+    ...context,
+    targetLeverageBps,
+    skipTransferToParent,
+  });
+
+  return {
+    instructions: [
+      ...setup.instructions,
+      ...(createConditionalOrdersAccountIx
+        ? [createConditionalOrdersAccountIx]
+        : []),
+      maybeWrappedIx,
+      ...teardown.instructions,
+    ],
+    named: {
+      ...setup.named,
+      createConditionalOrdersAccount: createConditionalOrdersAccountIx,
+      placeLimitOrderWithConditionals: maybeWrappedIx,
+      ...teardown.named,
+    },
     subaccountIndex,
   };
 };
@@ -1503,7 +2200,8 @@ export const buildPlaceMarketOrderFlow = async (
  *
  * **Isolated** mirrors the backend `place-isolated-*` endpoints: it allocates
  * (and, when missing, registers) the child subaccount, syncs parent → child,
- * funds the child, places the ladder, then sweeps the child back to the parent.
+ * funds the child (USDC, then any `spotCollateralTransfers`), places the
+ * ladder, then sweeps the child back to the parent.
  * The register/sync/fund setup lands in the first batch and the sweep in the
  * last, so a single-batch ladder is fully atomic. Larger isolated ladders may
  * span several batches (like cross); batches are NOT atomic across
@@ -1540,7 +2238,14 @@ export const buildPlaceMultiLimitOrderFlow = async (
     scaleSetId,
     reduceOnly = false,
     scaleSetContinuation: continuationOptIn = false,
+    spotCollateralTransfers = [],
+    permissionAddress,
   } = params;
+  const payer =
+    params.payer ??
+    (params.feePayer != null
+      ? resolveFlowPayer(params)
+      : (positionAuthority ?? authority));
 
   if (
     scaleSetId !== undefined &&
@@ -1565,8 +2270,9 @@ export const buildPlaceMultiLimitOrderFlow = async (
     throw new Error("Scale order has no levels with positive size");
   }
 
+  const required = await fetchRequiredAccounts(client);
   const { perpAssetMapKey, arenaAddresses, globalTraderIndexAddresses } =
-    await fetchRequiredAccounts(client);
+    required;
 
   const isIsolated = marginType === MarginType.Isolated;
 
@@ -1576,9 +2282,12 @@ export const buildPlaceMultiLimitOrderFlow = async (
   let needsRegistration = false;
 
   if (isIsolated && explicitSubaccountIndex === undefined) {
-    if (transferAmount === undefined || transferAmount <= 0n) {
+    if (
+      (transferAmount === undefined || transferAmount <= 0n) &&
+      spotCollateralTransfers.length === 0
+    ) {
       throw new Error(
-        "transfer_amount is required (and must be > 0) for isolated scale orders when subaccount_index is not specified. " +
+        "transfer_amount (> 0) or spotCollateralTransfers is required for isolated scale orders when subaccount_index is not specified. " +
           "It funds the isolated child subaccount."
       );
     }
@@ -1626,11 +2335,11 @@ export const buildPlaceMultiLimitOrderFlow = async (
             marginType: MarginType.Isolated,
             traderPdaIndex: pdaIndex,
             traderSubaccountIndex: subaccountIndex,
-            // Rent payer + register signer. Resolves to the sponsor fee payer
-            // when provided so sponsored sessions (where `authority` never
-            // signs) don't add an unsatisfiable third required signer; the
-            // token is a type-level discriminator only, unused by the builder.
-            feePayer: resolveFlowPayer(params),
+            // Rent payer + register signer: `payer`, so sponsored sessions
+            // (where `authority` never signs) don't add an unsatisfiable third
+            // required signer; the token is a type-level discriminator only,
+            // unused by the builder.
+            feePayer: payer,
             sponsorshipToken: "",
           },
           client
@@ -1654,7 +2363,7 @@ export const buildPlaceMultiLimitOrderFlow = async (
     transferAmount !== undefined && transferAmount > 0n
       ? buildReallocTraderIx({
           ...clientPhoenixInstructionAddresses(client),
-          payer: resolveFlowPayer(params),
+          payer,
           trader: authority,
           traderAccount: subaccountAddress,
         })
@@ -1666,6 +2375,7 @@ export const buildPlaceMultiLimitOrderFlow = async (
           {
             authority,
             positionAuthority,
+            permissionAddress,
             srcSubaccountIndex: 0,
             dstSubaccountIndex: subaccountIndex,
             traderPdaIndex: pdaIndex,
@@ -1674,6 +2384,20 @@ export const buildPlaceMultiLimitOrderFlow = async (
           client
         )
       : undefined;
+
+  const spotFundingIxs = await buildSpotCollateralFundingIxs(
+    {
+      authority,
+      positionAuthority,
+      permissionAddress,
+      traderPdaIndex: pdaIndex,
+      dstSubaccountIndex: subaccountIndex,
+      legs: spotCollateralTransfers,
+      payer,
+      required,
+    },
+    client
+  );
 
   const sweepIx =
     !skipTransferToParent && subaccountIndex > 0
@@ -1688,12 +2412,32 @@ export const buildPlaceMultiLimitOrderFlow = async (
         )
       : undefined;
 
+  const spotSweepIxs =
+    sweepIx !== undefined
+      ? await buildSpotCollateralSweepToParentIxs(
+          {
+            authority,
+            positionAuthority,
+            traderPdaIndex: pdaIndex,
+            childSubaccountIndex: subaccountIndex,
+            assets: uniqueSpotAssets(spotCollateralTransfers),
+            payer,
+            // Every swept SPL asset funded the child from subaccount 0's
+            // custody ATA, so that ATA exists.
+            parentCustodyAtaPrepared: true,
+            required,
+          },
+          client
+        )
+      : [];
+
   const withdrawToTargetLeverageIx =
     targetLeverageBps !== undefined && subaccountIndex > 0
       ? await buildWithdrawToTargetLeverage(
           {
             authority,
             positionAuthority,
+            permissionAddress,
             traderPdaIndex: pdaIndex,
             childSubaccountIndex: subaccountIndex,
             targetLeverageBps,
@@ -1791,6 +2535,10 @@ export const buildPlaceMultiLimitOrderFlow = async (
         instructions.push(transferIx);
         named.transferCollateral = transferIx;
       }
+      if (spotFundingIxs.length > 0) {
+        instructions.push(...spotFundingIxs);
+        named.transferSpotCollateral = spotFundingIxs;
+      }
     }
     instructions.push(placeMultiLimitOrder);
     if (i === chunks.length - 1 && withdrawToTargetLeverageIx !== undefined) {
@@ -1800,6 +2548,10 @@ export const buildPlaceMultiLimitOrderFlow = async (
     if (i === chunks.length - 1 && sweepIx !== undefined) {
       instructions.push(sweepIx);
       named.transferCollateralChildToParent = sweepIx;
+      if (spotSweepIxs.length > 0) {
+        instructions.push(...spotSweepIxs);
+        named.transferSpotCollateralChildToParent = spotSweepIxs;
+      }
     }
 
     batches.push({
@@ -1887,5 +2639,290 @@ export const buildRevokeEscrowPermissionFlow = async (
     instructions: [setPermission],
     named: { setPermission },
     permissionPda,
+  };
+};
+
+export interface CloseAndSweepIsolatedSubaccountFlowParams {
+  authority: Authority;
+  positionAuthority?: Authority;
+  pdaIndex?: number;
+  /** The isolated subaccount to close and sweep (`1..=255`). */
+  subaccountIndex: number;
+  /**
+   * Reduce-only market order that closes the isolated position. Omit when the
+   * position is already closed. `side` is the closing side (`Ask` for a
+   * long), and `numBaseLots` the position size.
+   */
+  close?: {
+    symbol: Symbol;
+    side: Side;
+    numBaseLots: BaseLots;
+    priceInTicksLimit?: Ticks;
+    /**
+     * Fill floors for the close. Both default to `0`, so a partial fill
+     * closes what the book allows instead of failing the whole transaction.
+     */
+    minBaseLotsToFill?: BaseLots;
+    minQuoteLotsToFill?: QuoteLots;
+  };
+  /**
+   * Spot collateral held by the subaccount to sweep back to subaccount 0, for
+   * example from `spotCollateralFlowAssetsFromBalances`. USDC is always
+   * swept.
+   */
+  spotAssets?: SpotCollateralFlowAsset[];
+  /** Pays rent for parent account growth and custody ATAs. Defaults to the
+   * signer: `positionAuthority` when set, otherwise `authority`. */
+  payer?: Authority;
+  /** Sync parent (cross) state into the child before anything else. */
+  syncParentToChild?: boolean;
+  /**
+   * Subaccount 0 already has room for every swept asset's balance entry, so
+   * the spot sweeps leave out `ReallocTrader`, which needs an active
+   * exchange; the sweeps themselves also run during maintenance. Defaults to
+   * `false`.
+   */
+  parentCapacityPrepared?: boolean;
+  /**
+   * Cancel every resting order in this market before the close. Resting
+   * orders keep the child from being flat, which turns every sweep into a
+   * silent no-op.
+   */
+  cancelAllSymbol?: Symbol;
+  /**
+   * Cancel instructions to run in place of `cancelAllSymbol`, after the
+   * parent → child sync and before the close, for example cancels across
+   * several markets. Cannot be combined with `cancelAllSymbol`.
+   */
+  cancelInstructions?: readonly InstructionsWithAccountsAndData[];
+  /**
+   * Quote lots to move from subaccount 0 to the child after the close and
+   * before the USDC sweep, which returns any excess; spot sweeps are silent
+   * no-ops while the child's USDC balance is negative. Use
+   * `quoteDebtToCoverQuoteLots` on the child's margin inputs; it leaves out
+   * PnL the close itself realizes. Must be non-negative; `0n` or omitted
+   * adds no transfer.
+   */
+  coverQuoteDebtQuoteLots?: bigint;
+  /**
+   * Permission account authorizing `positionAuthority` to move collateral
+   * between subaccounts. Required for `coverQuoteDebtQuoteLots` signed by a
+   * position authority.
+   */
+  permissionAddress?: Address;
+}
+
+export interface CloseAndSweepIsolatedSubaccountFlowInstructions {
+  syncParentToChild?: InstructionsWithAccountsAndData;
+  cancelAll?: InstructionsWithAccountsAndData;
+  /** `cancelInstructions`, when passed. */
+  cancelInstructions?: InstructionsWithAccountsAndData[];
+  closePosition?: InstructionsWithAccountsAndData;
+  /**
+   * Reserves a map entry on the child for the quote-debt cover, which needs
+   * one when subaccount 0 holds a locked deposit.
+   */
+  reallocChildForQuoteDebt?: InstructionsWithAccountsAndData;
+  /** Parent → child USDC transfer of `coverQuoteDebtQuoteLots`. */
+  coverQuoteDebt?: InstructionsWithAccountsAndData;
+  transferSpotCollateralChildToParent: InstructionsWithAccountsAndData[];
+  transferCollateralChildToParent: InstructionsWithAccountsAndData;
+}
+
+export interface CloseAndSweepIsolatedSubaccountFlowResult {
+  instructions: InstructionsWithAccountsAndData[];
+  named: CloseAndSweepIsolatedSubaccountFlowInstructions;
+  subaccountIndex: number;
+}
+
+/**
+ * Close an isolated position and return all of the subaccount's collateral
+ * to cross margin (subaccount 0) in one transaction: a reduce-only market
+ * order, then the USDC sweep, which settles funding and locked deposits, then
+ * a child → parent sweep of each spot asset. `syncParentToChild` and
+ * `cancelAllSymbol` (or `cancelInstructions`) prepend a parent → child sync
+ * and the cancels.
+ *
+ * Every sweep is a silent no-op while the child still has a position, open
+ * orders, or splines, so cancel resting orders first (`cancelAllSymbol`); if
+ * the close does not fully fill, the collateral stays in the child. Spot
+ * sweeps are also no-ops while the child's USDC balance is negative;
+ * `coverQuoteDebtQuoteLots` covers that from subaccount 0 before the USDC
+ * sweep, after a `ReallocTrader` on the child. Each SPL mint in `spotAssets`
+ * must have a custody ATA on the child (it does once the child has held the
+ * asset).
+ */
+export const buildCloseAndSweepIsolatedSubaccountFlow = async (
+  params: CloseAndSweepIsolatedSubaccountFlowParams,
+  client: PhoenixInstructionClient & PhoenixMarketDataClient
+): Promise<CloseAndSweepIsolatedSubaccountFlowResult> => {
+  const {
+    authority,
+    positionAuthority,
+    pdaIndex = 0,
+    subaccountIndex,
+    close,
+    spotAssets = [],
+    syncParentToChild = false,
+    cancelAllSymbol,
+    parentCapacityPrepared,
+    coverQuoteDebtQuoteLots = 0n,
+    permissionAddress,
+  } = params;
+  if (
+    cancelAllSymbol !== undefined &&
+    params.cancelInstructions !== undefined
+  ) {
+    throw new Error(
+      "Pass either cancelAllSymbol or cancelInstructions, not both"
+    );
+  }
+  if (coverQuoteDebtQuoteLots < 0n) {
+    throw new Error(
+      `coverQuoteDebtQuoteLots must be non-negative, got ${coverQuoteDebtQuoteLots.toString()}`
+    );
+  }
+  // Out-of-range indices would truncate to a different subaccount when the
+  // PDA seed is encoded.
+  if (
+    !Number.isInteger(subaccountIndex) ||
+    subaccountIndex < 1 ||
+    subaccountIndex > 255
+  ) {
+    throw new Error(
+      "buildCloseAndSweepIsolatedSubaccountFlow targets an isolated subaccount (1..=255)"
+    );
+  }
+
+  const instructions: InstructionsWithAccountsAndData[] = [];
+  const syncIx = syncParentToChild
+    ? await buildSyncParentToChild(
+        {
+          traderWallet: authority,
+          traderPdaIndex: pdaIndex,
+          traderSubaccountIndex: subaccountIndex,
+        },
+        client
+      )
+    : undefined;
+  if (syncIx) {
+    instructions.push(syncIx);
+  }
+  const cancelAll =
+    cancelAllSymbol === undefined
+      ? undefined
+      : await buildCancelAll(
+          { authority, positionAuthority, symbol: cancelAllSymbol },
+          client,
+          pdaIndex,
+          subaccountIndex
+        );
+  if (cancelAll) {
+    instructions.push(cancelAll);
+  }
+  const cancelInstructions = params.cancelInstructions && [
+    ...params.cancelInstructions,
+  ];
+  if (cancelInstructions) {
+    instructions.push(...cancelInstructions);
+  }
+  let closePosition: InstructionsWithAccountsAndData | undefined;
+  if (close) {
+    const closeFlow = await buildPlaceMarketOrderFlow(
+      {
+        authority,
+        positionAuthority,
+        symbol: close.symbol,
+        side: close.side,
+        numBaseLots: close.numBaseLots,
+        priceInTicksLimit: close.priceInTicksLimit,
+        minBaseLotsToFill: close.minBaseLotsToFill ?? baseLots(0n),
+        minQuoteLotsToFill: close.minQuoteLotsToFill ?? quoteLots(0n),
+        marginType: MarginType.Isolated,
+        subaccountIndex,
+        pdaIndex,
+        isReduceOnly: true,
+        skipTransferToParent: true,
+      },
+      client
+    );
+    closePosition = closeFlow.named.placeMarketOrder;
+    instructions.push(closePosition);
+  }
+
+  const payer = params.payer ?? positionAuthority ?? authority;
+  let reallocChildForQuoteDebt: InstructionsWithAccountsAndData | undefined;
+  let coverQuoteDebt: InstructionsWithAccountsAndData | undefined;
+  if (coverQuoteDebtQuoteLots > 0n) {
+    // A transfer out of a subaccount holding a locked deposit adds a lock
+    // entry to the child, which fails without a free map slot.
+    reallocChildForQuoteDebt = buildReallocTraderIx({
+      ...clientPhoenixInstructionAddresses(client),
+      payer,
+      trader: authority,
+      traderAccount: await getPhoenixTraderSubaccountAddress({
+        authority,
+        traderPdaIndex: pdaIndex,
+        subaccountIndex,
+        phoenixProgramAddress: client.addresses.phoenixProgramAddress,
+      }),
+    });
+    coverQuoteDebt = await buildTransferCollateral(
+      {
+        authority,
+        positionAuthority,
+        permissionAddress,
+        traderPdaIndex: pdaIndex,
+        srcSubaccountIndex: 0,
+        dstSubaccountIndex: subaccountIndex,
+        amount: coverQuoteDebtQuoteLots,
+      },
+      client
+    );
+    instructions.push(reallocChildForQuoteDebt, coverQuoteDebt);
+  }
+
+  // After the cover, so USDC beyond the debt returns to subaccount 0 and the
+  // spot sweeps see a non-negative child balance.
+  const transferCollateralChildToParent =
+    await buildTransferCollateralChildToParent(
+      {
+        authority,
+        positionAuthority,
+        traderPdaIndex: pdaIndex,
+        childSubaccountIndex: subaccountIndex,
+      },
+      client
+    );
+  instructions.push(transferCollateralChildToParent);
+
+  const transferSpotCollateralChildToParent =
+    await buildSpotCollateralSweepToParentIxs(
+      {
+        authority,
+        positionAuthority,
+        traderPdaIndex: pdaIndex,
+        childSubaccountIndex: subaccountIndex,
+        assets: spotAssets,
+        payer,
+        parentCapacityPrepared,
+      },
+      client
+    );
+  instructions.push(...transferSpotCollateralChildToParent);
+
+  return {
+    instructions,
+    named: {
+      syncParentToChild: syncIx,
+      cancelAll,
+      cancelInstructions,
+      closePosition,
+      reallocChildForQuoteDebt,
+      coverQuoteDebt,
+      transferSpotCollateralChildToParent,
+      transferCollateralChildToParent,
+    },
+    subaccountIndex,
   };
 };

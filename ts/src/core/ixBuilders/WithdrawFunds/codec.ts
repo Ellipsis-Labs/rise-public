@@ -24,3 +24,19 @@ export const getWithdrawFundsDecoder = (): Decoder<bigint> =>
 
 export const getWithdrawFundsCodec = (): Codec<bigint> =>
   combineCodec(getWithdrawFundsEncoder(), getWithdrawFundsDecoder());
+
+export const getWithdrawFundsWithFeeEncoder = (): Encoder<bigint> =>
+  getHiddenPrefixEncoder(getU64Encoder(), [
+    getConstantEncoder(DISCRIMINANTS.WITHDRAW_FUNDS_WITH_FEE),
+  ]);
+
+export const getWithdrawFundsWithFeeDecoder = (): Decoder<bigint> =>
+  getHiddenPrefixDecoder(getU64Decoder(), [
+    getConstantDecoder(DISCRIMINANTS.WITHDRAW_FUNDS_WITH_FEE),
+  ]);
+
+export const getWithdrawFundsWithFeeCodec = (): Codec<bigint> =>
+  combineCodec(
+    getWithdrawFundsWithFeeEncoder(),
+    getWithdrawFundsWithFeeDecoder()
+  );

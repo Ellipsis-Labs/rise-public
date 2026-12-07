@@ -22,6 +22,12 @@ Documentation: [docs.phoenix.trade](https://docs.phoenix.trade) ·
 Spline integrations: [onboarding and account reads](./rust/docs/spline-onboarding.md)
 · [indexing transaction events](./rust/docs/event-indexing.md).
 
+Multicollateral (SOL and SPL spot collateral, cross and isolated subaccounts):
+runnable [TypeScript](./ts/examples/README.md#multicollateral) and
+[Rust](./rust/sdk/examples/) examples cover live margin feeds, deposits and cap
+headroom, isolated subaccounts funded with spot collateral, collateral swaps,
+and history.
+
 Filtered WebSocket market-stats batches carry canonical symbols. To subscribe
 using a display name, pass the current HTTP or WebSocket exchange snapshot's markets to
 `streams.marketStatsV2ByDisplayName("BONK", snapshot.markets)` in TypeScript
@@ -528,6 +534,11 @@ Runnable TypeScript stream examples:
 MIT, see [LICENSE](./LICENSE).
 
 ## Multi-asset collateral HTTP APIs
+
+For end-to-end multicollateral workflows (live margin, deposits, isolated
+subaccounts, swaps), see the runnable
+[TypeScript](./ts/examples/README.md#multicollateral) and
+[Rust](./rust/sdk/examples/) examples.
 
 Both SDKs expose asset discovery, lifetime deposit/withdrawal totals, mixed
 quote/spot history, and unsigned swap construction through `collateral()`.

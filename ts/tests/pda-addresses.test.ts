@@ -120,6 +120,27 @@ describe("phoenix PDA helpers", () => {
     expect(envTrader).not.toBe(prodTrader);
   });
 
+  // `Uint8Array([256])` is `[0]`: an unchecked index derives another
+  // subaccount's address instead of failing.
+  it("rejects trader seed indices outside 0..=255", async () => {
+    for (const subaccountIndex of [256, -1, 1.5]) {
+      await expect(
+        getPhoenixTraderSubaccountAddress({
+          authority: AUTHORITY,
+          traderPdaIndex: 0,
+          subaccountIndex,
+        })
+      ).rejects.toThrow("subaccountIndex must be an integer in 0..=255");
+    }
+    await expect(
+      getPhoenixTraderSubaccountAddress({
+        authority: AUTHORITY,
+        traderPdaIndex: 256,
+        subaccountIndex: 0,
+      })
+    ).rejects.toThrow("traderPdaIndex must be an integer in 0..=255");
+  });
+
   it("derives the remaining helper PDAs with the expected seeds", async () => {
     const traderAccountBytes = getBase58Encoder().encode(TRADER_ACCOUNT);
     const authorityBytes = getBase58Encoder().encode(AUTHORITY);

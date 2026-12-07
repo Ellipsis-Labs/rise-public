@@ -8,14 +8,23 @@ export {
   NATIVE_SOL_ASSET_INDEX,
   SpotCollateralValuationError,
   discountedSpotCollateral,
+  evaluateSubaccountSpotCollateral,
   marginRetainedBps,
   maxWithdrawableSpotCollateral,
+  maxWithdrawableSpotCollateralFromMargin,
   notionalSpotCollateral,
+  spotCollateralAmountForDiscountedQuoteLots,
   spotCollateralPrice,
 } from "./spotCollateral";
 export type {
+  EvaluateSubaccountSpotCollateralInput,
+  MaxWithdrawableSpotCollateralOptions,
+  SpotCollateralAssetStatus,
   SpotCollateralPrice,
+  SpotCollateralPriceSource,
   SpotCollateralValuationFailure,
+  SubaccountSpotCollateralAsset,
+  SubaccountSpotCollateralValuation,
 } from "./spotCollateral";
 export {
   attributedNativeSolDepositLamports,
@@ -87,3 +96,22 @@ export {
   type CollateralSwapAccount,
   type SpotCollateralBalanceAtoms,
 } from "./collateralSwap";
+
+export {
+  connectMulticollateralMarginFeed,
+  type ConnectMulticollateralMarginFeedClientOptions,
+  type ConnectMulticollateralMarginFeedOptions,
+  type ConnectMulticollateralMarginFeedStoreOptions,
+  type MulticollateralMarginFeed,
+  type MulticollateralMarginFeedClient,
+  type MulticollateralMarginFeedStream,
+  type MulticollateralMarginFeedStreams,
+  type MulticollateralMarginFeedUpdateSource,
+  type PhoenixClientMulticollateralMarginFeedOptions,
+} from "./liveMarginFeed";
+export { collateralAssetsFromOnChain } from "./onChainSpotCollateral";
+export {
+  createExchangeMarginClient,
+  latestMarketStatsPriceSource,
+  marketSummaryFromExchangeMarket,
+} from "./exchangeMarginSource";

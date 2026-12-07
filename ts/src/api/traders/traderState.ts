@@ -349,7 +349,8 @@ export interface TraderStateSubaccountDelta {
   sequence: number;
   /** Quote collateral balance. Carries the full current value, not a diff. */
   collateral: string;
-  /** Carries the full current list, not a diff. */
+  /** Carries the full current list, not a diff. When absent, the previous
+   * list stands; an empty list clears it. */
   spotCollaterals?: TraderStateSpotCollateral[];
   lockedDeposit?: TraderStateLockedDeposit | null;
   /** Carries the full current list, not a diff. Present only when the list
@@ -692,7 +693,7 @@ const TraderStateSubaccountDeltaSchema: z.ZodType<TraderStateSubaccountDelta> =
     subaccountIndex: z.number(),
     sequence: z.number(),
     collateral: z.string(),
-    spotCollaterals: z.array(TraderStateSpotCollateralSchema).default([]),
+    spotCollaterals: z.array(TraderStateSpotCollateralSchema).optional(),
     lockedDeposit: TraderStateLockedDepositSchema.nullish(),
     escrowRequests: z.array(TraderStateEscrowRequestSchema).nullish(),
     capabilities: TraderStateCapabilitiesSchema.optional(),

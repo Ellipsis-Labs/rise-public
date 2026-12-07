@@ -11,6 +11,7 @@ import {
   Side,
   baseLots,
   buildPlaceLimitOrderFlow,
+  buildTakeProfitStopLossTriggerOrders,
   buildPlaceMarketOrderFlow,
   createPhoenixIxClient,
   createPhoenixPdaClient,
@@ -912,6 +913,208 @@ describe("flight instruction routing", () => {
           phoenixProgramAddress
         )
       );
+    });
+  });
+
+  describe("ixs client isolated close-and-sweep routing", () => {
+    const exchangeSnapshot = {
+      markets: [{ symbol: "SOL-PERP" }],
+      exchange: {
+        globalConfig: "global-config",
+        usdcMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        canonicalMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        perpAssetMap: "perp-asset-map",
+        globalTraderIndex: ["gti-0"],
+        activeTraderBuffer: ["atb-0"],
+        withdrawQueue: "withdraw-queue",
+        currentAuthorities: { rootAuthority },
+      },
+    };
+
+    const createIxClient = (withFlight: boolean) =>
+      createPhoenixIxClient({
+        exchange: {
+          ready: async () => exchangeSnapshot,
+          snapshot: () => exchangeSnapshot,
+          instructionContext: (symbol: string) =>
+            symbol === "SOL-PERP"
+              ? {
+                  exchange: exchangeSnapshot.exchange,
+                  market: {
+                    marketPubkey:
+                      "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E",
+                    splinePubkey: "spline-address",
+                    assetId: 0,
+                    tickSize: 1,
+                    baseLotsDecimals: 3,
+                  },
+                }
+              : undefined,
+        } as unknown as PhoenixExchangeMetadata,
+        pda: createPhoenixPdaClient({
+          programAddress: phoenixProgramAddress as never,
+        }),
+        orderPackets: {} as never,
+        ...(withFlight ? { flight: { builderAuthority } } : {}),
+      });
+
+    const closeAndSweep = (withFlight: boolean) =>
+      createIxClient(withFlight).buildCloseAndSweepIsolatedSubaccount({
+        authority: traderAuthority as never,
+        subaccountIndex: 3,
+        spotAssets: ["SOL"],
+        close: {
+          symbol: "SOL-PERP" as never,
+          side: Side.Ask,
+          numBaseLots: baseLots(1n),
+          priceInTicksLimit: ticks(1n),
+        },
+      });
+
+    it("routes only the closing order through Flight when flight is configured", async () => {
+      const flow = await closeAndSweep(true);
+
+      const close = flow.named.closePosition;
+      expect(close?.programAddress).toBe(flight.FLIGHT_PROGRAM_ADDRESS);
+      expect(close?.accounts[2]?.address).toBe(builderAuthority);
+      expect(flow.instructions[0]).toBe(close);
+      // Sweeps must stay native: Flight only proxies order placement.
+      expect(flow.named.transferCollateralChildToParent.programAddress).toBe(
+        phoenixProgramAddress
+      );
+      expect(flow.named.transferSpotCollateralChildToParent).not.toHaveLength(
+        0
+      );
+      for (const ix of flow.named.transferSpotCollateralChildToParent) {
+        expect(ix.programAddress).toBe(phoenixProgramAddress);
+      }
+    });
+
+    const fundedOrder = {
+      authority: traderAuthority as never,
+      symbol: "SOL-PERP" as never,
+      side: Side.Bid,
+      marginType: MarginType.Isolated,
+      subaccountIndex: 3,
+      transferAmount: 1_000_000n,
+      spotCollateralTransfers: [{ asset: "SOL" as const, amount: 2n }],
+    };
+    const orderFlows = async (withFlight: boolean) => {
+      const ixs = createIxClient(withFlight);
+      const [limit, market, multi] = await Promise.all([
+        ixs.buildPlaceLimitOrderFlow({
+          ...fundedOrder,
+          priceInTicks: ticks(100n),
+          numBaseLots: baseLots(1n),
+        }),
+        ixs.buildPlaceMarketOrderFlow({
+          ...fundedOrder,
+          priceInTicksLimit: ticks(110n),
+          numBaseLots: baseLots(1n),
+        }),
+        ixs.buildPlaceMultiLimitOrderFlow({
+          ...fundedOrder,
+          levels: [
+            { index: 0, priceUsd: 100, priceInTicks: 100n, sizeBaseLots: 1 },
+          ] as never,
+        }),
+      ]);
+      expect(multi.batches).toHaveLength(1);
+      return [
+        { placement: limit.named.placeLimitOrder, flow: limit },
+        { placement: market.named.placeMarketOrder, flow: market },
+        {
+          placement: multi.batches[0].named.placeMultiLimitOrder,
+          flow: multi.batches[0],
+        },
+      ];
+    };
+
+    it("routes only the placement of funded isolated order flows through Flight", async () => {
+      const [limit, market, multi] = await orderFlows(true);
+      for (const { placement, flow } of [limit, market]) {
+        expect(placement.programAddress).toBe(flight.FLIGHT_PROGRAM_ADDRESS);
+        expect(flow.instructions).toContain(placement);
+        // Funding, spot transfers and sweeps stay native Phoenix.
+        for (const ix of flow.instructions) {
+          if (ix !== placement) {
+            expect(ix.programAddress).toBe(phoenixProgramAddress);
+          }
+        }
+        expect(flow.named.transferSpotCollateral).not.toHaveLength(0);
+        expect(flow.named.transferSpotCollateralChildToParent).not.toHaveLength(
+          0
+        );
+      }
+      // Flight does not proxy multi-limit orders, so the ladder stays native.
+      for (const ix of multi.flow.instructions) {
+        expect(ix.programAddress).toBe(phoenixProgramAddress);
+      }
+      expect(multi.flow.named.transferSpotCollateral).not.toHaveLength(0);
+    });
+
+    it("emits all-native funded isolated order flows when flight is not configured", async () => {
+      for (const { flow } of await orderFlows(false)) {
+        for (const ix of flow.instructions) {
+          expect(ix.programAddress).toBe(phoenixProgramAddress);
+        }
+        expect(flow.named.transferSpotCollateralChildToParent).not.toHaveLength(
+          0
+        );
+      }
+    });
+
+    it("routes only the placement of a funded conditionals flow through Flight", async () => {
+      const build = (withFlight: boolean) =>
+        createIxClient(withFlight).buildPlaceLimitOrderWithConditionalsFlow({
+          ...fundedOrder,
+          priceInTicks: ticks(100n),
+          numBaseLots: baseLots(1n),
+          createConditionalOrdersAccount: true,
+          ...buildTakeProfitStopLossTriggerOrders({
+            primarySide: Side.Bid,
+            takeProfitPrice: ticks(120n),
+            stopLossPrice: ticks(90n),
+          }),
+        });
+
+      const wrapped = await build(true);
+      const placement = wrapped.named.placeLimitOrderWithConditionals;
+      expect(placement.programAddress).toBe(flight.FLIGHT_PROGRAM_ADDRESS);
+      // The account the placement loads must be created natively before it.
+      const create = wrapped.named.createConditionalOrdersAccount;
+      expect(create?.programAddress).toBe(phoenixProgramAddress);
+      expect(wrapped.instructions.indexOf(create!)).toBe(
+        wrapped.instructions.indexOf(placement) - 1
+      );
+      expect(
+        wrapped.instructions.filter((ix) => ix === placement)
+      ).toHaveLength(1);
+      expect(wrapped.named.transferSpotCollateral).not.toHaveLength(0);
+      expect(
+        wrapped.named.transferSpotCollateralChildToParent
+      ).not.toHaveLength(0);
+      for (const ix of wrapped.instructions) {
+        if (ix !== placement) {
+          expect(ix.programAddress).toBe(phoenixProgramAddress);
+        }
+      }
+
+      const native = await build(false);
+      for (const ix of native.instructions) {
+        expect(ix.programAddress).toBe(phoenixProgramAddress);
+      }
+    });
+
+    it("emits a native Phoenix close when flight is not configured", async () => {
+      const flow = await closeAndSweep(false);
+
+      expect(flow.named.closePosition?.programAddress).toBe(
+        phoenixProgramAddress
+      );
+      for (const ix of flow.instructions) {
+        expect(ix.programAddress).toBe(phoenixProgramAddress);
+      }
     });
   });
 });

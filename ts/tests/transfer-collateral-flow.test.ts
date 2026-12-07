@@ -2,7 +2,10 @@ import { AccountRole, address } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import { buildTransferCollateralFlow } from "@/flows";
 import { DISCRIMINANTS } from "@/core/discriminants";
-import { getPhoenixTraderSubaccountAddress } from "@/pdas";
+import {
+  getPhoenixPermissionAddress,
+  getPhoenixTraderSubaccountAddress,
+} from "@/pdas";
 import type { PhoenixExchangeMetadata } from "@/exchange-cache";
 import type { PhoenixInstructionClient } from "@/core/clientTypes";
 import type { Authority, PhoenixProgramAddress } from "@/primitives";
@@ -100,6 +103,35 @@ describe("buildTransferCollateralFlow", () => {
     // The owner wallet is referenced but never asked to sign.
     expect(signers(reallocTrader)).toEqual([positionAuthority]);
     expect(signers(transferCollateral)).not.toContain(authority);
+  });
+
+  it("appends a delegate's permission account and leaves it off for a registered position authority", async () => {
+    // The program accepts a position authority either through a trailing
+    // permission account or, with none, as the trader's registered position
+    // authority; a derived account here would break the second case.
+    const permissionAddress = await getPhoenixPermissionAddress(
+      authority,
+      positionAuthority,
+      phoenixProgramAddress
+    );
+    const build = (withPermission: boolean) =>
+      buildTransferCollateralFlow(
+        {
+          authority,
+          positionAuthority,
+          ...(withPermission ? { permissionAddress } : {}),
+          srcSubaccountIndex: 0,
+          dstSubaccountIndex: 1,
+          amount: 1_000_000n,
+        },
+        client
+      );
+
+    const delegated = (await build(true)).named.transferCollateral;
+    const registered = (await build(false)).named.transferCollateral;
+    expect(delegated.accounts?.at(-1)?.address).toBe(permissionAddress);
+    expect(delegated.accounts?.slice(0, -1)).toEqual(registered.accounts);
+    expect(signers(registered)).toEqual([positionAuthority]);
   });
 
   it("uses an explicit payer for rent", async () => {

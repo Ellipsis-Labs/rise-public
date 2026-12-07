@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as z from "zod";
 import { createUpdateStream } from "@/ws/adapters/_utils/updateStreamFactory";
 import { createFillsAdapter } from "@/ws/adapters/fills/adapter";
+import { liveStreamConnectionOf } from "@/internal/_streamConnection";
 import type { WsClient } from "@/ws/types";
 
 describe("createUpdateStream", () => {
@@ -30,6 +31,32 @@ describe("createUpdateStream", () => {
 
     expect(subscribe).toHaveBeenCalledTimes(2);
     expect(unsubscribe).not.toHaveBeenCalled();
+  });
+
+  // The margin feed reads the live connection on a transport drop to reject
+  // frames the dropped socket queued before the feed consumed any of them.
+  it("reports the socket it is on before any frame from that socket arrives", () => {
+    const subscribe = vi.fn<WsClient["subscribe"]>();
+    const ws: WsClient = {
+      subscribe,
+      unsubscribe: vi.fn<WsClient["unsubscribe"]>(),
+      registerChannel: () => () => undefined,
+      close: () => undefined,
+      onServerError: () => () => undefined,
+      onSubscriptionStatus: () => () => undefined,
+    };
+    const stream = createUpdateStream(ws, {
+      channel: "exchange",
+      schema: z.number(),
+      buildKey: () => "exchange",
+      buildSubParams: () => ({}),
+      processMessage: (message) => message,
+    })();
+
+    expect(liveStreamConnectionOf(stream)).toBe(0);
+    subscribe.mock.calls[0]?.[3]?.onResubscribe?.();
+    subscribe.mock.calls[0]?.[3]?.onResubscribe?.();
+    expect(liveStreamConnectionOf(stream)).toBe(2);
   });
 
   it("uses unique listener keys while preserving the shared routing key", () => {

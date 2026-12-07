@@ -88,6 +88,12 @@ const targets: readonly Target[] = [
     expectedPassed: 1,
   },
   {
+    // 11 unit tests plus the 2 VM tests that need SBF artifacts.
+    file: "tests/litesvm-mainnet-collateral-clone.test.ts",
+    label: "LiteSVM cloned mainnet collateral",
+    expectedPassed: 13,
+  },
+  {
     file: "tests/litesvm-flight.test.ts",
     label: "LiteSVM Flight setup and fee-cap enforcement",
     expectedPassed: 1,

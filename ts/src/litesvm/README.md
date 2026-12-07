@@ -156,7 +156,48 @@ const margin = await context.margin(taker);
 ```
 
 `addCollateral(new CollateralConfig(symbol, decimals, priceUsd))` installs
-another test SPL asset with an independent price.
+another test SPL asset with an independent price. An optional fourth argument
+sets its risk parameters (`maxPerTraderBalance`, `maxGlobalBalance`,
+`minMarginDiscountBps`, `maxMarginDiscountBps`, `maxLiquidationDiscountBps`,
+`minLiquidationSlippageBps`, `maxLiquidationSize`, `postLiquidationBuffer`,
+`quoteLotCollateralShortfallBuffer`, `staleThresholdSlots`); omitted fields
+keep the localnet defaults. Register assets before the exchange is built with
+`builder.collateral(config)` or `builder.collaterals(configs)`; a `cbBTC`
+config replaces the default cbBTC asset.
+
+`transferSpotCollateral(from, to, symbol, amount)` moves an SPL collateral
+balance between subaccounts of one wallet, such as into a child opened with
+`openFundedChild`.
+
+### Cloning Mainnet Spot Collaterals (e.g., JitoSOL)
+
+`cloneMainnetSpotCollaterals` reads the live collateral registry and returns
+`CollateralConfig`s with the mainnet symbol, decimals, price, risk parameters,
+and stale threshold. Each clone gets a fresh local mint that `fundCollateral`
+can mint, and its own oracle priced with `setCollateralPrice`.
+
+```ts
+import {
+  SdkLocalnetContext,
+  cloneMainnetSpotCollaterals,
+} from "@ellipsis-labs/rise/litesvm";
+
+// Reads https://perp-api.phoenix.trade/v1/collateral/assets by default.
+// Pass { rpcUrl } to read the on-chain PerpAssetMap instead.
+const configs = await cloneMainnetSpotCollaterals({ symbols: ["JitoSOL"] });
+const context = await SdkLocalnetContext.builder(paths)
+  .collaterals(configs)
+  .build();
+
+await context.fundCollateral(taker, "JitoSOL", 10_000_000_000n);
+await context.depositCollateral(taker, "JitoSOL", 10_000_000_000n);
+```
+
+Symbols match case-insensitively, and a requested symbol that is not an active
+SPL collateral asset is an error. Assets priced by a perp market need
+`priceOverridesUsd` when cloned from the API, which does not report that
+price. To convert data you already have, use
+`collateralConfigsFromApiAssets` or `collateralConfigsFromPerpAssetMap`.
 
 ## Conditional and After-hours Orders
 

@@ -105,6 +105,7 @@ import {
 import type { SdkLocalnetInstruction } from "./transactions";
 import {
   SplineLiquidity,
+  type CollateralConfig,
   type LocalnetContextInternals,
   type MakerLiquidity,
 } from "./types";
@@ -127,6 +128,7 @@ export interface ConfigurableExchangeOptions {
   readonly splineLiquidity: ReadonlyMap<string, SplineLiquidity>;
   readonly makerProfiles: ReadonlyMap<string, MakerLiquidity>;
   readonly flightMaxFeeCapBps: bigint;
+  readonly collaterals?: readonly CollateralConfig[];
 }
 
 export const validateInitialPrice = (
@@ -841,7 +843,7 @@ export const initializeConfigurableExchange = async (
 
   // 6. Default SOL + cbBTC collateral
   try {
-    await initializeCollateralOp(ctx);
+    await initializeCollateralOp(ctx, options.collaterals);
   } catch (error) {
     if (error instanceof CollateralError) {
       throw new SdkLocalnetBuildError("collateral", error.message, {

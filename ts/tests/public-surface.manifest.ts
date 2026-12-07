@@ -43,6 +43,9 @@ export const HTTP_RESOURCE_PRESENT_METHODS = {
     "getTraderCollateralHistory",
     "getUserCollateralHistory",
     "getAllUserCollateralHistory",
+    "getAllUserCollateralHistoryV2",
+    "getAllTraderCollateralHistoryV2",
+    "getAllTraderPdaCollateralHistoryV2",
   ],
   markets: [
     "getMarkets",
@@ -91,6 +94,7 @@ export const HTTP_RESOURCE_PRESENT_METHODS = {
   ],
   traders: [
     "getTrader",
+    "getTraderSubaccount",
     "getTraderStateSnapshot",
     "getTraderPnl",
     "getTraderCapabilities",
@@ -318,6 +322,25 @@ export const ROOT_PRESENT_PROPERTIES = [
   "SCALE_SET_CONTINUATION_BIT",
   "encodeScaleSetTag",
   "decodeScaleSetTag",
+  "buildCloseAndSweepIsolatedSubaccountFlow",
+  "buildPlaceLimitOrderWithConditionalsFlow",
+  "buildSpotDepositSinkFlow",
+  "buildSweepExcessCollateralFlow",
+  "buildTransferSpotCollateralFlow",
+  "buildWithdrawSpotCollateralFlow",
+  "collateralAssetsFromOnChain",
+  "connectMulticollateralMarginFeed",
+  "createExchangeMarginClient",
+  "latestMarketStatsPriceSource",
+  "marketSummaryFromExchangeMarket",
+  "spotCollateralFlowAssetsFromBalances",
+  "spotCollateralParamsFromExchangeSnapshot",
+  "spotCollateralParamsFromOnChain",
+  "estimateOrderComputeUnitLimit",
+  "settledQuoteCollateralQuoteLots",
+  "quoteDebtToCoverQuoteLots",
+  "spotCollateralAmountForDiscountedQuoteLots",
+  "maxWithdrawableSpotCollateralFromMargin",
 ] as const;
 
 export const MIGRATED_INSTRUCTION_BUILDERS = [
@@ -337,6 +360,7 @@ export const PHOENIX_CLIENT_PRESENT_PROPERTIES = [
   "rpc",
   "marketData",
   "orderbooks",
+  "connectMulticollateralMarginFeed",
 ] as const;
 
 export const PHOENIX_CLIENT_EXCHANGE_PROPERTIES = ["store"] as const;
@@ -382,6 +406,17 @@ export const PHOENIX_IX_PROPERTIES = [
   "buildHawkeyeViewLiquidationPrice",
   "buildHawkeyeViewBbo",
   "buildHawkeyeViewFunding",
+  "buildNativeSolDeposit",
+  "buildSpotDeposit",
+  "buildSpotDepositSink",
+  "buildWithdrawSpotCollateral",
+  "buildSweepExcessCollateral",
+  "buildTransferSpotCollateral",
+  "buildCloseAndSweepIsolatedSubaccount",
+  "buildPlaceLimitOrderFlow",
+  "buildPlaceLimitOrderWithConditionalsFlow",
+  "buildPlaceMarketOrderFlow",
+  "buildPlaceMultiLimitOrderFlow",
 ] as const;
 
 export const PHOENIX_RPC_PROPERTIES = [

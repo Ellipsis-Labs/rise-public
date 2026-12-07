@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ExchangeCacheSequenceError,
   ExchangeWireMsgSchema,
   MarketPublicMetadataSchema,
   createPhoenixExchangeCache,
   createPhoenixExchangeCacheStore,
+  createPhoenixExchangeMarketSelection,
   projectExchangeMarket,
   projectPhoenixMarket,
   projectPhoenixExchangeMarketState,
@@ -933,6 +934,179 @@ describe("exchange cache", () => {
       active: false,
       withdrawalsAvailable: false,
     });
+  });
+
+  it("patches live spot balances from spotCollateralStats and drops batches older than the snapshot", () => {
+    const store = createPhoenixExchangeCacheStore(buildSnapshot(10n, 0));
+    const solStats = (currGlobalBalance: bigint, maxGlobalBalance: bigint) => ({
+      assetIndex: 0xffff0000,
+      symbol: "SOL",
+      decimals: 9,
+      perpAssetIndex: 1,
+      maxGlobalBalance,
+      currGlobalBalance,
+      remainingGlobalBalance: maxGlobalBalance - currGlobalBalance,
+    });
+
+    store.applySpotCollateralStats({
+      slot: 12n,
+      slotIndex: 0,
+      assets: [solStats(900_000_000n, 20_000_000_000n)],
+    });
+    expect(store.spotCollaterals()[0]?.spot).toMatchObject({
+      currGlobalBalance: 900_000_000n,
+      maxGlobalBalance: 20_000_000_000n,
+    });
+    expect(store.spotCollateralByAssetIndex(0xffff0000)?.spot).toMatchObject({
+      currGlobalBalance: 900_000_000n,
+    });
+
+    // Older than the last batch applied.
+    store.applySpotCollateralStats({
+      slot: 11n,
+      slotIndex: 0,
+      assets: [solStats(1n, 2n)],
+    });
+    expect(store.snapshot().spotCollaterals?.[0]?.spot?.currGlobalBalance).toBe(
+      900_000_000n
+    );
+
+    // A reload older than the applied batch keeps the batch's balances.
+    store.applySnapshot(buildSnapshot(11n, 0));
+    expect(store.spotCollaterals()[0]?.spot?.currGlobalBalance).toBe(
+      900_000_000n
+    );
+
+    // A newer snapshot resets the baseline; a batch older than it is stale.
+    store.applySnapshot(buildSnapshot(20n, 0));
+    store.applySpotCollateralStats({
+      slot: 15n,
+      slotIndex: 0,
+      assets: [solStats(1n, 2n)],
+    });
+    expect(store.spotCollaterals()[0]?.spot?.currGlobalBalance).toBe(
+      500_000_000n
+    );
+  });
+
+  it("ignores spotCollateralStats before the first snapshot and publishes each batch as one state change", () => {
+    const store = createPhoenixExchangeCacheStore();
+    const batch = (slot: bigint, currGlobalBalance: bigint) => ({
+      slot,
+      slotIndex: 0,
+      assets: [
+        {
+          assetIndex: 0xffff0000,
+          symbol: "SOL",
+          decimals: 9,
+          maxGlobalBalance: 10_000_000_000n,
+          currGlobalBalance,
+          remainingGlobalBalance: 10_000_000_000n - currGlobalBalance,
+          oraclePrice: {
+            ticks: 19_000n,
+            tickSize: 10_000n,
+            baseLotDecimals: 0,
+            lastUpdateSlot: slot,
+          },
+        },
+      ],
+    });
+    // Arrives before any snapshot, at a slot far ahead of the first one.
+    store.applySpotCollateralStats(batch(100n, 1n));
+    store.applySnapshotMessage(buildSnapshotMsg(10n, buildSnapshot(10n, 0)));
+
+    const states: unknown[] = [];
+    const unsubscribe = store.store.subscribe((state) => states.push(state));
+    store.applySpotCollateralStats(batch(12n, 900_000_000n));
+    unsubscribe();
+
+    expect(states).toHaveLength(1);
+    expect(store.spotCollaterals()[0]?.spot).toMatchObject({
+      currGlobalBalance: 900_000_000n,
+      oraclePrice: { ticks: 19_000n, lastUpdateSlot: 12n },
+    });
+  });
+
+  it("applies a delayed spotCollateralStats batch after an unrelated market delta at a later slot", () => {
+    const store = createPhoenixExchangeCacheStore();
+    store.applySnapshotMessage(buildSnapshotMsg(10n, buildSnapshot(10n, 0)));
+    // Advances the snapshot to slot 13 without touching collateral balances.
+    store.applyDelta(buildOpenInterestCapDelta(11n, 13n, 0, 6_000n));
+
+    store.applySpotCollateralStats({
+      slot: 12n,
+      slotIndex: 0,
+      assets: [
+        {
+          assetIndex: 0xffff0000,
+          symbol: "SOL",
+          decimals: 9,
+          maxGlobalBalance: 10_000_000_000n,
+          currGlobalBalance: 900_000_000n,
+          remainingGlobalBalance: 9_100_000_000n,
+          oraclePrice: {
+            ticks: 19_000n,
+            tickSize: 10_000n,
+            baseLotDecimals: 0,
+            lastUpdateSlot: 12n,
+          },
+        },
+      ],
+    });
+
+    expect(store.spotCollaterals()[0]?.spot).toMatchObject({
+      currGlobalBalance: 900_000_000n,
+      oraclePrice: { ticks: 19_000n, lastUpdateSlot: 12n },
+    });
+    expect(store.spotOraclePrice(0xffff0000)?.ticks).toBe(19_000n);
+  });
+
+  it("keeps market selections referentially stable across spotCollateralStats ticks and registry-only exchange deltas", () => {
+    const store = createPhoenixExchangeCacheStore();
+    store.applySnapshotMessage(buildSnapshotMsg(10n, buildSnapshot(2n, 1)));
+    const selection = createPhoenixExchangeMarketSelection(
+      { store: store.store } as never,
+      "SOL-PERP"
+    );
+    const before = selection.store.getState();
+    let emissions = 0;
+    const unsubscribe = selection.store.subscribe(() => {
+      emissions += 1;
+    });
+
+    let nowMs = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => ++nowMs);
+    // A `spotCollateralsUpdated` delta changes no market; it used to advance
+    // `lastUpdatedMs` and re-emit every market selection.
+    store.applyDelta(buildSpotCollateralsDelta(11n, 650_000_000n));
+    for (const [slot, currGlobalBalance] of [
+      [11n, 600_000_000n],
+      [12n, 700_000_000n],
+    ] as const) {
+      store.applySpotCollateralStats({
+        slot,
+        slotIndex: 0,
+        assets: [
+          {
+            assetIndex: 0xffff0000,
+            symbol: "SOL",
+            decimals: 9,
+            maxGlobalBalance: 10_000_000_000n,
+            currGlobalBalance,
+            remainingGlobalBalance: 10_000_000_000n - currGlobalBalance,
+          },
+        ],
+      });
+    }
+    clock.mockRestore();
+    unsubscribe();
+
+    expect(store.spotCollaterals()[0]?.spot?.currGlobalBalance).toBe(
+      700_000_000n
+    );
+    expect(emissions).toBe(0);
+    expect(selection.store.getState()).toBe(before);
+    selection.close();
   });
 
   it("keeps collateral balances, presentation edits, and clears live through exchange deltas", () => {

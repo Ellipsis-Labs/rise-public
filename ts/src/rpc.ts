@@ -297,6 +297,13 @@ export interface PhoenixRpcClient {
   readonly available: boolean;
   accounts: {
     fetchAccount(address: Address): Promise<{ readonly data: Uint8Array }>;
+    /**
+     * Batched `getMultipleAccounts` read: one entry per address, in order,
+     * `null` for a missing account. Transport errors reject.
+     */
+    fetchMaybeAccounts?(
+      addresses: readonly Address[]
+    ): Promise<ReadonlyArray<{ readonly data: Uint8Array } | null>>;
     /** Raw balance plus the current rent floor for an existing account. */
     getLamportAccountState(address: Address): Promise<LamportAccountState>;
   };
@@ -614,6 +621,8 @@ export const createPhoenixRpcClient = (config: {
     accounts: {
       fetchAccount: async (address) =>
         assertRpcClient(fetcher).fetchAccount(address),
+      fetchMaybeAccounts: async (addresses) =>
+        assertRpcClient(fetcher).fetchMaybeAccounts(addresses),
       getLamportAccountState: async (address) =>
         assertRpcClient(fetcher).fetchLamportAccountState(address),
     },

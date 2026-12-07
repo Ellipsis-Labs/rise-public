@@ -26,7 +26,32 @@ import {
   createPhoenixIxOperations,
   type PhoenixIxResolvedMarketContext,
 } from "./operations";
-import type { PhoenixIxClient, ResolvedPlaceOrderContext } from "./types";
+import type {
+  PhoenixAccountExistenceClient,
+  PhoenixInstructionClient,
+  PhoenixMarketDataClient,
+} from "@/core/clientTypes";
+import {
+  buildCloseAndSweepIsolatedSubaccountFlow,
+  buildNativeSolDepositFlow,
+  buildPlaceLimitOrderFlow,
+  buildPlaceLimitOrderWithConditionalsFlow,
+  buildPlaceMarketOrderFlow,
+  buildPlaceMultiLimitOrderFlow,
+  buildSpotDepositFlow,
+} from "@/flows";
+import {
+  buildSpotDepositSinkFlow,
+  buildSweepExcessCollateralFlow,
+  buildTransferSpotCollateralFlow,
+  buildWithdrawSpotCollateralFlow,
+} from "@/spotCollateralFlows";
+import type {
+  PhoenixIxClient,
+  PhoenixIxOrderFlows,
+  PhoenixIxSpotCollateralFlows,
+  ResolvedPlaceOrderContext,
+} from "./types";
 
 type IxMethodName = Exclude<keyof PhoenixIxClient, "orderPackets">;
 
@@ -70,6 +95,17 @@ const IX_METHOD_NAMES = [
   "buildHawkeyeViewLiquidationPrice",
   "buildHawkeyeViewBbo",
   "buildHawkeyeViewFunding",
+  "buildNativeSolDeposit",
+  "buildSpotDeposit",
+  "buildSpotDepositSink",
+  "buildWithdrawSpotCollateral",
+  "buildSweepExcessCollateral",
+  "buildTransferSpotCollateral",
+  "buildCloseAndSweepIsolatedSubaccount",
+  "buildPlaceLimitOrderFlow",
+  "buildPlaceLimitOrderWithConditionalsFlow",
+  "buildPlaceMarketOrderFlow",
+  "buildPlaceMultiLimitOrderFlow",
 ] as const satisfies readonly IxMethodName[];
 
 const summarizeIxParams = (params: unknown): Record<string, unknown> => {
@@ -91,7 +127,10 @@ const summarizeIxParams = (params: unknown): Record<string, unknown> => {
     "traderPdaIndex",
     "traderSubaccountIndex",
     "subaccountIndex",
+    "srcSubaccountIndex",
+    "dstSubaccountIndex",
     "amount",
+    "lamports",
     "feePayer",
     "side",
     "numOrdersToCancel",
@@ -454,5 +493,202 @@ export const createPhoenixIxClient = (config: {
     accountExists,
   });
 
-  return withIxDebugLogging(operations);
+  // Flows choose subaccounts and registration from account existence, so an
+  // unknown answer must fail instead of reading as "missing".
+  const flowAccountExists = async (address: Address): Promise<boolean> => {
+    if (!config.rpc?.available) {
+      throw new Error(
+        `Checking whether ${address} exists requires an RPC client`
+      );
+    }
+    try {
+      await config.rpc.accounts.fetchAccount(address);
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes(`Account ${address} was not returned from RPC`)) {
+        return false;
+      }
+      throw error;
+    }
+  };
+
+  // The flows only read exchange accounts from metadata; account fetches are
+  // a fallback that needs RPC.
+  const resolveFlowClient = async (): Promise<
+    PhoenixInstructionClient &
+      PhoenixMarketDataClient &
+      PhoenixAccountExistenceClient
+  > => {
+    const rpcAccounts = config.rpc?.available ? config.rpc.accounts : undefined;
+    const [exchangeSnapshot, logAuthorityAddress, emberStateAddress] =
+      await Promise.all([
+        getExchangeSnapshot(config.exchange),
+        logAuthorityAddressPromise,
+        emberStatePromise,
+      ]);
+    return {
+      addresses: {
+        phoenixProgramAddress,
+        logAuthorityAddress,
+        globalConfigurationAddress:
+          exchangeSnapshot.globalConfig as GlobalConfigurationAddress,
+        usdcMintAddress: exchangeSnapshot.usdcMint as MintAddress,
+        emberStateAddress,
+      },
+      exchange: config.exchange,
+      fetchAccount: (address) => {
+        if (!config.rpc?.available) {
+          throw new Error(
+            `Fetching ${address} requires an RPC client; exchange metadata did not cover it`
+          );
+        }
+        return config.rpc.accounts.fetchAccount(address);
+      },
+      // Lets isolated-subaccount allocation read every candidate in one
+      // batched request instead of probing each address.
+      fetchMaybeAccounts: rpcAccounts?.fetchMaybeAccounts?.bind(rpcAccounts),
+      markets: {
+        getMarket: () => {
+          throw new Error(
+            "PhoenixIxClient has no market data client; pass priceInTicksLimit"
+          );
+        },
+      },
+      accountExists: flowAccountExists,
+    };
+  };
+
+  // The flows build native placements; route each through Flight here so
+  // only the placement is proxied and setup and sweep instructions stay
+  // native.
+  const wrapFlowPlacement = async (
+    instructions: readonly InstructionsWithAccountsAndData[],
+    placement: InstructionsWithAccountsAndData,
+    params: { authority: Authority; positionAuthority?: Authority }
+  ) => {
+    const signer = params.positionAuthority ?? params.authority;
+    const wrapped = await maybeWrapOrderIx(
+      placement,
+      signer,
+      signer !== params.authority
+    );
+    return {
+      wrapped,
+      instructions: instructions.map((ix) => (ix === placement ? wrapped : ix)),
+    };
+  };
+
+  const orderFlows: PhoenixIxOrderFlows = {
+    buildPlaceLimitOrderFlow: async (params) => {
+      const flow = await buildPlaceLimitOrderFlow(
+        params,
+        await resolveFlowClient()
+      );
+      const { wrapped, instructions } = await wrapFlowPlacement(
+        flow.instructions,
+        flow.named.placeLimitOrder,
+        params
+      );
+      return {
+        ...flow,
+        instructions,
+        named: { ...flow.named, placeLimitOrder: wrapped },
+      };
+    },
+    buildPlaceLimitOrderWithConditionalsFlow: async (params) => {
+      const flow = await buildPlaceLimitOrderWithConditionalsFlow(
+        params,
+        await resolveFlowClient()
+      );
+      const { wrapped, instructions } = await wrapFlowPlacement(
+        flow.instructions,
+        flow.named.placeLimitOrderWithConditionals,
+        params
+      );
+      return {
+        ...flow,
+        instructions,
+        named: { ...flow.named, placeLimitOrderWithConditionals: wrapped },
+      };
+    },
+    buildPlaceMarketOrderFlow: async (params) => {
+      const flow = await buildPlaceMarketOrderFlow(
+        params,
+        await resolveFlowClient()
+      );
+      const { wrapped, instructions } = await wrapFlowPlacement(
+        flow.instructions,
+        flow.named.placeMarketOrder,
+        params
+      );
+      return {
+        ...flow,
+        instructions,
+        named: { ...flow.named, placeMarketOrder: wrapped },
+      };
+    },
+    buildPlaceMultiLimitOrderFlow: async (params) => {
+      const flow = await buildPlaceMultiLimitOrderFlow(
+        params,
+        await resolveFlowClient()
+      );
+      const batches = await Promise.all(
+        flow.batches.map(async (batch) => {
+          const { wrapped, instructions } = await wrapFlowPlacement(
+            batch.instructions,
+            batch.named.placeMultiLimitOrder,
+            params
+          );
+          return {
+            ...batch,
+            instructions,
+            named: { ...batch.named, placeMultiLimitOrder: wrapped },
+          };
+        })
+      );
+      return { ...flow, batches };
+    },
+  };
+
+  const spotCollateralFlows: PhoenixIxSpotCollateralFlows = {
+    buildNativeSolDeposit: async (params) =>
+      buildNativeSolDepositFlow(params, await resolveFlowClient()),
+    buildSpotDeposit: async (params) =>
+      buildSpotDepositFlow(params, await resolveFlowClient()),
+    buildSpotDepositSink: async (params) =>
+      buildSpotDepositSinkFlow(params, await resolveFlowClient()),
+    buildWithdrawSpotCollateral: async (params) =>
+      buildWithdrawSpotCollateralFlow(params, await resolveFlowClient()),
+    buildSweepExcessCollateral: async (params) =>
+      buildSweepExcessCollateralFlow(params, await resolveFlowClient()),
+    buildTransferSpotCollateral: async (params) =>
+      buildTransferSpotCollateralFlow(params, await resolveFlowClient()),
+    buildCloseAndSweepIsolatedSubaccount: async (params) => {
+      const flow = await buildCloseAndSweepIsolatedSubaccountFlow(
+        params,
+        await resolveFlowClient()
+      );
+      const closePosition = flow.named.closePosition;
+      if (!closePosition) {
+        return flow;
+      }
+      const { wrapped, instructions } = await wrapFlowPlacement(
+        flow.instructions,
+        closePosition,
+        params
+      );
+      return {
+        ...flow,
+        instructions,
+        named: { ...flow.named, closePosition: wrapped },
+      };
+    },
+  };
+
+  return withIxDebugLogging({
+    ...operations,
+    ...spotCollateralFlows,
+    ...orderFlows,
+  });
 };

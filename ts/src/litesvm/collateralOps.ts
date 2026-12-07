@@ -23,6 +23,7 @@ import {
   buildWithdrawNativeSolIx,
 } from "@/core/ixBuilders/NativeSol";
 import { buildReallocTraderIx } from "@/core/ixBuilders/ReallocTrader";
+import { buildTransferSpotIx } from "@/core/ixBuilders/Spot";
 import { buildTransferSolIx } from "@/core/ixBuilders/SystemTransferSol";
 import { buildWithdrawFundsIx } from "@/core/ixBuilders/WithdrawFunds";
 import {
@@ -90,6 +91,9 @@ interface CollateralRiskParams {
   quoteLotCollateralShortfallBuffer: bigint;
 }
 
+const DEFAULT_STALE_THRESHOLD_SLOTS = 1_000_000n;
+const BPS_MAX = 10_000;
+
 const riskForDecimals = (decimals: number): CollateralRiskParams => {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 12) {
     throw new CollateralError("invalid", "decimals overflow");
@@ -111,6 +115,71 @@ const riskForDecimals = (decimals: number): CollateralRiskParams => {
     postLiquidationBuffer: 10_000_000n,
     quoteLotCollateralShortfallBuffer: 10_000_000n,
   };
+};
+
+const requireU64 = (name: string, value: bigint): bigint => {
+  if (value < 0n || value > MAX_U64) {
+    throw new CollateralError("invalid", `${name} must fit in u64`);
+  }
+  return value;
+};
+
+const requireBps = (name: string, value: number): number => {
+  if (!Number.isInteger(value) || value < 0 || value > BPS_MAX) {
+    throw new CollateralError("invalid", `${name} must be 0..=10000 bps`);
+  }
+  return value;
+};
+
+const riskForConfig = (config: CollateralConfig): CollateralRiskParams => {
+  const defaults = riskForDecimals(config.decimals);
+  const o = config.options ?? {};
+  const risk: CollateralRiskParams = {
+    maxPerTraderBalance: requireU64(
+      "maxPerTraderBalance",
+      o.maxPerTraderBalance ?? defaults.maxPerTraderBalance
+    ),
+    maxGlobalBalance: requireU64(
+      "maxGlobalBalance",
+      o.maxGlobalBalance ?? defaults.maxGlobalBalance
+    ),
+    minMarginDiscount: requireBps(
+      "minMarginDiscountBps",
+      o.minMarginDiscountBps ?? defaults.minMarginDiscount
+    ),
+    maxMarginDiscount: requireBps(
+      "maxMarginDiscountBps",
+      o.maxMarginDiscountBps ?? defaults.maxMarginDiscount
+    ),
+    maxLiquidationDiscount: requireBps(
+      "maxLiquidationDiscountBps",
+      o.maxLiquidationDiscountBps ?? defaults.maxLiquidationDiscount
+    ),
+    minLiquidationSlippage: requireBps(
+      "minLiquidationSlippageBps",
+      o.minLiquidationSlippageBps ?? defaults.minLiquidationSlippage
+    ),
+    maxLiquidationSize: requireU64(
+      "maxLiquidationSize",
+      o.maxLiquidationSize ?? defaults.maxLiquidationSize
+    ),
+    postLiquidationBuffer: requireU64(
+      "postLiquidationBuffer",
+      o.postLiquidationBuffer ?? defaults.postLiquidationBuffer
+    ),
+    quoteLotCollateralShortfallBuffer: requireU64(
+      "quoteLotCollateralShortfallBuffer",
+      o.quoteLotCollateralShortfallBuffer ??
+        defaults.quoteLotCollateralShortfallBuffer
+    ),
+  };
+  if (risk.minMarginDiscount > risk.maxMarginDiscount) {
+    throw new CollateralError(
+      "invalid",
+      "minMarginDiscountBps must not exceed maxMarginDiscountBps"
+    );
+  }
+  return risk;
 };
 
 const collateralPrice = (priceUsd: number): FixturePrice => {
@@ -236,8 +305,13 @@ export const buildSetSpotAssetPriceIx = (
   };
 };
 
+/**
+ * Enable native SOL and SPL collateral, then register `collaterals`. The
+ * default cbBTC asset is added only when `collaterals` has no cbBTC entry.
+ */
 export const initializeCollateralOp = async (
-  ctx: LocalnetContextInternals
+  ctx: LocalnetContextInternals,
+  collaterals: readonly CollateralConfig[] = []
 ): Promise<void> => {
   const a = contextAddresses(ctx);
   const map = address(ctx.fixture.addresses.perpAssetMap);
@@ -283,7 +357,12 @@ export const initializeCollateralOp = async (
     },
   ];
   await sendCollateral(ctx, ixs, "payer");
-  await addCollateralOp(ctx, new CollateralConfig("cbBTC", 8, 100_000));
+  if (!collaterals.some((config) => config.symbol === "cbBTC")) {
+    await addCollateralOp(ctx, new CollateralConfig("cbBTC", 8, 100_000));
+  }
+  for (const config of collaterals) {
+    await addCollateralOp(ctx, config);
+  }
 };
 
 export const getCollateralAssetOp = (
@@ -336,7 +415,17 @@ export const addCollateralOp = async (
     });
   }
   const initial = spotCollateralPrice(config.priceUsd);
-  const risk = riskForDecimals(config.decimals);
+  const risk = riskForConfig(config);
+  const staleThresholdSlots = requireU64(
+    "staleThresholdSlots",
+    config.options?.staleThresholdSlots ?? DEFAULT_STALE_THRESHOLD_SLOTS
+  );
+  if (staleThresholdSlots === 0n) {
+    throw new CollateralError(
+      "invalid",
+      "staleThresholdSlots must be positive"
+    );
+  }
   if (ctx.fixture.mints.some((m) => m.name === config.symbol)) {
     throw new CollateralError("invalid", "duplicate collateral symbol");
   }
@@ -403,7 +492,7 @@ export const addCollateralOp = async (
     oracleBytes,
     new Uint8Array([1, 3]), // Some(expo = 3)
     new Uint8Array([1]),
-    new Uint8Array(getU64Encoder().encode(1_000_000n)), // Some(stale_threshold = 1_000_000)
+    new Uint8Array(getU64Encoder().encode(staleThresholdSlots)),
     new Uint8Array([1, 10]), // Some(hard_stale_multiplier = 10)
   ]);
 
@@ -749,5 +838,67 @@ export const withdrawCollateralOp = async (
       },
     ],
     actor.seed
+  );
+};
+
+/**
+ * Move an SPL spot collateral balance between two subaccounts of the same
+ * wallet, such as from a cross-margin parent to an isolated child. The source
+ * debit is margin checked on-chain.
+ */
+export const transferSpotCollateralOp = async (
+  ctx: LocalnetContextInternals,
+  from: FixtureActor,
+  to: FixtureActor,
+  symbol: string,
+  amount: bigint
+): Promise<SentTransaction> => {
+  if (amount <= 0n) {
+    throw new CollateralError("invalid", "amount must be positive");
+  }
+  if (symbol === "SOL" || symbol === "USDC") {
+    throw new CollateralError(
+      "invalid",
+      "transferSpotCollateral moves SPL spot collateral only"
+    );
+  }
+  if (from.pubkey !== to.pubkey) {
+    throw new CollateralError(
+      "invalid",
+      "source and destination must belong to the same wallet"
+    );
+  }
+  const a = contextAddresses(ctx);
+  const owner = address(from.pubkey) as Authority;
+  const src = address(from.traderAccount) as TraderAddress;
+  const dst = address(to.traderAccount) as TraderAddress;
+  const payer = ctx.getSigner("payer").address as Authority;
+  const mint = getCollateralAssetOp(ctx, symbol).metadata.mintAddress;
+  const dstWallet = await getPhoenixTraderWalletAddress(dst, a.programAddress);
+  const transfer = await buildTransferSpotIx({
+    ...a,
+    trader: owner,
+    srcTraderAccount: src,
+    dstTraderAccount: dst,
+    perpAssetMap: address(
+      ctx.fixture.addresses.perpAssetMap
+    ) as PerpAssetMapAddress,
+    mint,
+    globalTraderIndex: ctx.fixture.addresses.globalTraderIndex.map((k) =>
+      address(k)
+    ) as GlobalTraderIndexAddressArray,
+    activeTraderBuffer: ctx.fixture.addresses.activeTraderBuffer.map((k) =>
+      address(k)
+    ) as ActiveTraderBufferAddressArray,
+    amount,
+  });
+  return sendCollateral(
+    ctx,
+    [
+      buildReallocTraderIx({ ...a, payer, trader: owner, traderAccount: dst }),
+      await buildCreateAtaIdempotentIx(payer, dstWallet, mint),
+      transfer,
+    ],
+    from.seed
   );
 };

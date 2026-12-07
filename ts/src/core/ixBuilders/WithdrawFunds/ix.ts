@@ -8,7 +8,10 @@ import {
   generateReadonlySignerAccount,
   generateWritableAccount,
 } from "@/core/utils/accountMeta";
-import { getWithdrawFundsEncoder } from "./codec";
+import {
+  getWithdrawFundsEncoder,
+  getWithdrawFundsWithFeeEncoder,
+} from "./codec";
 import type {
   WithdrawFundsAccounts,
   WithdrawFundsIx,
@@ -22,7 +25,11 @@ export const buildWithdrawFundsIx = (
   const { programAddress, logAuthorityAddress, globalConfigurationAddress } =
     getPhoenixInstructionAddresses(params);
 
-  const data = getWithdrawFundsEncoder().encode(params.amount);
+  const data = (
+    params.withFee
+      ? getWithdrawFundsWithFeeEncoder()
+      : getWithdrawFundsEncoder()
+  ).encode(params.amount);
 
   const accounts: WithdrawFundsAccounts = [
     // LogAccountGroupAccounts (2 accounts)

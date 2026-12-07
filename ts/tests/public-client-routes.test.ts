@@ -15,6 +15,8 @@ import { V1TradersClient } from "@/api/traders";
 import { TraderStateMarginSchema } from "@/api/traders/traderState";
 import { V1TradesClient } from "@/api/trades";
 import { PhoenixHttpError } from "@/errors";
+import { getPhoenixTraderSubaccountAddress } from "@/pdas";
+import type { Authority } from "@/primitives";
 import type { HttpTransport, QueryParams, RequestOptions } from "@/http";
 
 interface RequestRecord {
@@ -1844,5 +1846,63 @@ describe("public client route mapping", () => {
         },
       },
     ]);
+  });
+});
+
+describe("V1TradersClient.getTraderSubaccount", () => {
+  const authority = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+
+  const tradersReturning = (
+    status: number,
+    body: unknown,
+    endpoints: string[]
+  ): V1TradersClient =>
+    new V1TradersClient({
+      fetch: async (_method, endpoint) => {
+        endpoints.push(endpoint);
+        return new Response(JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+
+  it("looks up the derived subaccount PDA and maps missing or uninitialized accounts to null", async () => {
+    const pda = await getPhoenixTraderSubaccountAddress({
+      authority: authority as Authority,
+      traderPdaIndex: 1,
+      subaccountIndex: 7,
+    });
+
+    const endpoints: string[] = [];
+    const found = await tradersReturning(
+      200,
+      TRADER_VIEW_RESPONSE,
+      endpoints
+    ).getTraderSubaccount(authority, 1, 7);
+    expect(endpoints).toEqual([`/v1/view/trader/${pda}`]);
+    expect(found?.state).toBe("active");
+
+    await expect(
+      tradersReturning(
+        200,
+        { ...TRADER_VIEW_RESPONSE, state: "uninitialized" },
+        []
+      ).getTraderSubaccount(authority, 1, 7)
+    ).resolves.toBeNull();
+    await expect(
+      tradersReturning(
+        404,
+        { error: "Trader not found" },
+        []
+      ).getTraderSubaccount(authority, 1, 7)
+    ).resolves.toBeNull();
+    await expect(
+      tradersReturning(500, { error: "boom" }, []).getTraderSubaccount(
+        authority,
+        1,
+        7
+      )
+    ).rejects.toThrow();
   });
 });

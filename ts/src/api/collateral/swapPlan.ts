@@ -146,6 +146,12 @@ export interface CollateralSwapPlanRequest extends Omit<
   /** Minimum quote output required by the caller, in quote lots. */
   minimumQuoteOutputAtoms?: bigint;
   phoenixProgramAddress?: PhoenixProgramAddress;
+  /**
+   * Reject a plan without a sponsorship attestation. Defaults to `true` when
+   * `feePayer` is neither `authority` nor `positionAuthority` (a sponsored
+   * transaction) and `false` when the trader pays its own fees.
+   */
+  requireAttestation?: boolean;
 }
 
 export interface CollateralSwapPlan {
@@ -159,13 +165,25 @@ export interface CollateralSwapPlan {
   /**
    * Provenance attestation over `transaction`, verified by the sponsorship
    * server. Sign the transaction verbatim; any recompilation invalidates it.
+   * Always set when the request required an attestation (see
+   * `CollateralSwapPlanRequest.requireAttestation`).
    */
-  sponsorshipAttestation: string;
+  sponsorshipAttestation?: string;
   /** Base64 unsigned transaction compiled by the API, paid by `feePayer`. */
   transaction: string;
   /** Expiry of the exact compiled blockhash, when supplied by the API. */
   lifetime?: TransactionWithBlockhashLifetime["lifetimeConstraint"];
 }
+
+/** A request that rejects a plan without a sponsorship attestation. */
+export type AttestedCollateralSwapPlanRequest = CollateralSwapPlanRequest & {
+  requireAttestation: true;
+};
+
+/** A plan returned for an `AttestedCollateralSwapPlanRequest`. */
+export type AttestedCollateralSwapPlan = CollateralSwapPlan & {
+  sponsorshipAttestation: string;
+};
 
 const programAddressFor = (
   request: Pick<CollateralSwapPlanRequest, "phoenixProgramAddress">
@@ -594,7 +612,12 @@ const validateCollateralSwapPlan = (
     phoenixProgramAddress: programAddressFor(expectations),
   });
 
-  if (plan.sponsorshipAttestation == null) {
+  const selfPaid =
+    feePayer === expectations.authority ||
+    (expectations.positionAuthority != null &&
+      feePayer === expectations.positionAuthority);
+  const requireAttestation = expectations.requireAttestation ?? !selfPaid;
+  if (requireAttestation && plan.sponsorshipAttestation == null) {
     throw new CollateralSwapPlanError("missing_attestation");
   }
 
@@ -603,7 +626,7 @@ const validateCollateralSwapPlan = (
     expectedAmountOutAtoms: plan.expectedAmountOutAtoms,
     attestationExpiresAt: plan.attestationExpiresAt ?? undefined,
     signer,
-    sponsorshipAttestation: plan.sponsorshipAttestation,
+    sponsorshipAttestation: plan.sponsorshipAttestation ?? undefined,
     transaction: plan.transaction,
     lifetime:
       plan.lastValidBlockHeight === undefined
@@ -616,14 +639,21 @@ const validateCollateralSwapPlan = (
 };
 
 /** Schema-parses a raw swap response and binds it to the requested sale. */
-export const parseCollateralSwapPlan = ({
+export function parseCollateralSwapPlan(
+  request: AttestedCollateralSwapPlanRequest & { payload: unknown }
+): AttestedCollateralSwapPlan;
+export function parseCollateralSwapPlan(
+  request: CollateralSwapPlanRequest & { payload: unknown }
+): CollateralSwapPlan;
+export function parseCollateralSwapPlan({
   payload,
   ...expectations
-}: CollateralSwapPlanRequest & { payload: unknown }): CollateralSwapPlan =>
-  validateCollateralSwapPlan(
+}: CollateralSwapPlanRequest & { payload: unknown }): CollateralSwapPlan {
+  return validateCollateralSwapPlan(
     SwapPlanResponseSchema.parse(payload),
     expectations
   );
+}
 
 /**
  * The custody ATA follows from the trader and the requested mint, so derive it
@@ -671,10 +701,18 @@ const assertSpotCustodyAta = async (
  * Requests an attested collateral swap for the trader's cross account and
  * verifies the sponsored transaction matches the requested assets and quote.
  */
-export const fetchCollateralSwapPlan = async (
+export function fetchCollateralSwapPlan(
+  request: AttestedCollateralSwapPlanRequest,
+  http: HttpTransport
+): Promise<AttestedCollateralSwapPlan>;
+export function fetchCollateralSwapPlan(
   request: CollateralSwapPlanRequest,
   http: HttpTransport
-): Promise<CollateralSwapPlan> => {
+): Promise<CollateralSwapPlan>;
+export async function fetchCollateralSwapPlan(
+  request: CollateralSwapPlanRequest,
+  http: HttpTransport
+): Promise<CollateralSwapPlan> {
   const { assetIn, assetOut } = request;
   if (
     (typeof assetIn === "object" &&
@@ -699,4 +737,4 @@ export const fetchCollateralSwapPlan = async (
   const validatedPlan = validateCollateralSwapPlan(plan, request);
   await assertSpotCustodyAta(plan, request);
   return validatedPlan;
-};
+}

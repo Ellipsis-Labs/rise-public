@@ -83,6 +83,17 @@ export {
   encodeSplinePriceUpdateData,
 } from "./instructions";
 export {
+  cloneMainnetSpotCollaterals,
+  collateralConfigsFromApiAssets,
+  collateralConfigsFromPerpAssetMap,
+  type CloneCollateralFilterOptions,
+  type CloneFromApiOptions,
+  type CloneFromRpcOptions,
+  type CloneMainnetSpotCollateralsOptions,
+  type FetchLike,
+  type PerpAssetMapCloneOptions,
+} from "./mainnetCollateral";
+export {
   findSdkLocalnetProgramPaths,
   isSdkLocalnetVmRequired,
   resolveSdkLocalnetProgramPaths,
@@ -107,6 +118,7 @@ export {
   TICKS_UPPER_BOUND,
   orderSizeBaseLots,
   orderSizeBaseUnits,
+  type CollateralConfigOptions,
   type CommodityMetadata,
   type LocalnetAuthoritySet,
   type LocalnetExchangeKeys,

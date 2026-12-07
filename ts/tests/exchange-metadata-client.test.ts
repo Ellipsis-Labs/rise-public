@@ -524,6 +524,7 @@ describe("exchange metadata client integration", () => {
         spot: {
           isActive: true,
           perpAssetIndex: 0,
+          perpMarketSymbol: "SOL",
           maxPerTraderBalance: 0n,
           maxGlobalBalance: 10_000_000_000n,
           currGlobalBalance: 0n,

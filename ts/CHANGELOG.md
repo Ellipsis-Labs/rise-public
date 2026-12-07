@@ -3,6 +3,34 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.14.0 - 2026-12-07
+
+Source Phoenix commit: `ec778a0b611fb0172d782dec1017a0d57fc292a8`
+
+### Summary
+
+- Adds multicollateral support for SOL and SPL spot collateral. `client.connectMulticollateralMarginFeed(...)` and the standalone `connectMulticollateralMarginFeed` give live cross and isolated margin over the `exchange`, `spotCollateralStats`, `marketStatsV2` and `traderState` streams. They can also read the collateral registry over RPC. The margin calculator gains helpers: `maxWithdrawableSpotCollateralFromMargin`, `evaluateSubaccountSpotCollateral`, `spotCollateralAmountForDiscountedQuoteLots`, `settledQuoteCollateralQuoteLots` and `quoteDebtToCoverQuoteLots`.
+- Adds instruction flow builders for spot collateral: deposit sink, excess sweep, transfer between subaccounts, and withdrawal. Adds `buildCloseAndSweepIsolatedSubaccountFlow` and `buildPlaceLimitOrderWithConditionalsFlow`. These are also exposed on `client.ixs`, and the order flows route through Flight. `estimateOrderComputeUnitLimit` is new.
+- `withFee` on withdraw builders now selects the `WithdrawFundsWithFee` instruction (new discriminant and codec). It defaults to `false`.
+- Collateral HTTP additions: auto-paginating v2 history helpers (`getAllUserCollateralHistoryV2`, `getAllTraderCollateralHistoryV2`, `getAllTraderPdaCollateralHistoryV2`) with pacing and abort options, and `traders().getTraderSubaccount(...)`. `rpc.accounts.fetchMaybeAccounts` is new.
+- LiteSVM localnet: `SdkLocalnetBuilder.collateral(...)` and `.collaterals(...)`, optional risk parameters on `CollateralConfig`, `transferSpotCollateral`, and `cloneMainnetSpotCollaterals` for cloning mainnet collateral (such as JitoSOL).
+- Reliability fixes: trader-state and margin streams now drop frames queued by a dropped socket after a reconnect. `spotCollateralStats` batches patch live balances in the exchange cache and are ordered by slot. `getPhoenixTraderSubaccountAddress` rejects indices outside `0..=255`.
+- Adds runnable examples 12–17 and README updates.
+
+### Breaking Changes
+
+- `CollateralSwapPlan.sponsorshipAttestation` is now optional. A plan paid by the trader itself may omit it, and a sponsored plan still requires it. Code that treats it as a `string` will fail to compile. Pass `requireAttestation: true` to get the `AttestedCollateralSwapPlan` type with the field present.
+- `TraderStateSubaccountDelta.spotCollaterals` is now `undefined` when a delta omits it (previously defaulted to `[]`). An absent value keeps the previous balances, and an explicit empty list clears them. Code that reads the field directly must handle `undefined`.
+- `getPhoenixTraderSubaccountAddress` now throws for `traderPdaIndex` or `subaccountIndex` outside `0..=255`. Previously the value wrapped silently into another subaccount's address.
+- The `spotCollateralStats` store merge changed. A registry update without a slot no longer overwrites newer stats balances.
+
+### Consumer Notes
+
+- Code that builds `PhoenixIxClient` or `PhoenixIxOperations` itself may need updating. The `ixs` client interface now includes the spot collateral and order flow methods.
+- `buildValidatedSwapTransaction` validates cross subaccount `0` only. For isolated collateral, move it to subaccount 0 first with `buildTransferSpotCollateralFlow`.
+- `PhoenixRpcClient.accounts.fetchMaybeAccounts` is optional. Custom RPC wrappers need no change unless they use the new batch read.
+- The package version is `0.14.0`.
+
 ## v0.13.1 - 2026-12-07
 
 Source Phoenix commit: `4de7100e9dcdb2a87b517853a415bbd91a7ae020`

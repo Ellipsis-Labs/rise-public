@@ -260,6 +260,7 @@ describe("spotCollateralStats websocket adapter", () => {
                       ticks: 170_000_000n,
                       tickSize: 1n,
                       baseLotDecimals: 0,
+                      lastUpdateSlot: registrySlot,
                     },
                   },
                 },
@@ -357,11 +358,13 @@ describe("spotCollateralStats websocket adapter", () => {
         },
       ],
     };
+    // A slotless registry cannot be ordered against the stats batch at slot
+    // 15, so its older balances must not rewind the batch's balances.
     store.updateSpotCollaterals(slotlessRegistry);
     expect((await store.getSnapshot()).spotCollaterals[0]).toMatchObject({
       minMarginDiscountBps: 500,
-      maxGlobalBalance: 10_000_000_000_000n,
-      currGlobalBalance: 1_000_000_000_000n,
+      maxGlobalBalance: 20_000_000_000_000n,
+      currGlobalBalance: 3_000_000_000_000n,
       oraclePrice: { ticks: 185_420_000n },
     });
 
