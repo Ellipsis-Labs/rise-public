@@ -1,5 +1,9 @@
 import { minBigInt, toBigInt } from "./math";
-import type { LimitOrderMarginInput, LimitOrderMarginState } from "./types";
+import type {
+  LimitOrderMarginInput,
+  LimitOrderMarginState,
+  SubaccountMarginInputs,
+} from "./types";
 
 const isActiveOrder = (order: LimitOrderMarginInput): boolean =>
   order.status ? order.status === "active" : true;
@@ -102,4 +106,41 @@ const buildLimitOrderMarginStateFromOrdersInternal = (
     totalNonReduceOnlyBidBaseLots: totalNonReduceOnlyBidBaseLots.toString(),
     totalReduceOnlyBidBaseLots: cappedReduceOnlyBidBaseLots.toString(),
   };
+};
+
+/**
+ * Quote collateral after every position's unsettled funding settles, in quote
+ * lots: `collateralBalanceQuoteLots + sum(unsettledFundingQuoteLots)`. This is
+ * the USDC balance a withdrawal, transfer, or child → parent sweep acts on,
+ * since each settles funding first. Negative when funding owed exceeds the
+ * balance.
+ */
+export const settledQuoteCollateralQuoteLots = (
+  subaccount: Pick<
+    SubaccountMarginInputs,
+    "collateralBalanceQuoteLots" | "markets"
+  >
+): bigint =>
+  subaccount.markets.reduce(
+    (total, market) =>
+      total + toBigInt(market.position?.unsettledFundingQuoteLots ?? "0"),
+    toBigInt(subaccount.collateralBalanceQuoteLots)
+  );
+
+/**
+ * Quote lots that cover a negative settled quote balance
+ * (`settledQuoteCollateralQuoteLots`), or `0n` when it is not negative. Spot
+ * collateral sweeps from an isolated child are silent no-ops while that
+ * balance is negative; pass this as `coverQuoteDebtQuoteLots` to
+ * `buildCloseAndSweepIsolatedSubaccountFlow` to cover it from subaccount 0
+ * first.
+ */
+export const quoteDebtToCoverQuoteLots = (
+  subaccount: Pick<
+    SubaccountMarginInputs,
+    "collateralBalanceQuoteLots" | "markets"
+  >
+): bigint => {
+  const settled = settledQuoteCollateralQuoteLots(subaccount);
+  return settled < 0n ? -settled : 0n;
 };

@@ -24,6 +24,9 @@ export interface WithdrawFundsParams extends PhoenixInstructionAddressOverrides 
   globalTraderIndex: GlobalTraderIndexAddressArray;
   activeTraderBuffer: ActiveTraderBufferAddressArray;
   amount: bigint; // Amount to withdraw
+  /** Emit `WithdrawFundsWithFee`, which charges the configured withdrawal
+   * fee. Same accounts and data as `WithdrawFunds`. Defaults to `false`. */
+  withFee?: boolean;
 }
 
 export type WithdrawFundsIx = InstructionsWithAccountsAndData;

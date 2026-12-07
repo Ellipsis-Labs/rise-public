@@ -113,7 +113,7 @@ import type {
   ClientWithdrawInput,
   ClientWithdrawToTargetLeverageInput,
   DepositIxsResult,
-  PhoenixIxClient,
+  PhoenixIxOperations,
   ResolvedPlaceOrderContext,
   WithdrawIxsResult,
 } from "./types";
@@ -267,7 +267,7 @@ const cancelOrderPriceInTicks = (
 
 export const createPhoenixIxOperations = (
   context: PhoenixIxOperationContext
-): PhoenixIxClient => {
+): PhoenixIxOperations => {
   const buildWrappedOrder = async <
     TPacket extends
       LimitOrderPacket | ImmediateOrCancelOrderPacket | PostOnlyOrderPacket,
@@ -846,6 +846,7 @@ export const createPhoenixIxOperations = (
           destinationTokenAccount: phoenixTokenAccount,
         },
         amount: params.amount,
+        withFee: params.withFee,
       });
     },
     buildTransferCollateral: async (params: ClientTransferCollateralInput) => {
@@ -1246,6 +1247,7 @@ export const createPhoenixIxOperations = (
           phoenixTokenAccount,
         },
         amount: params.amount,
+        withFee: params.withFee,
       });
     },
     buildHawkeyeViewMargin: async (params: ClientHawkeyeTraderInput) =>

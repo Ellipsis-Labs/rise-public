@@ -105,6 +105,12 @@ const traderSnapshot: TraderStateSnapshotResponse = {
   },
 };
 
+const traderSnapshotFrame = (slot: number) => ({
+  ...traderStateFrame(slot),
+  messageType: "snapshot",
+  ...traderSnapshot.snapshot,
+});
+
 describe("retained resources across a websocket transport drop", () => {
   it("marks the orderbook disconnected on socket close and live again after reconnect", async () => {
     const streams = createStreams();
@@ -191,13 +197,115 @@ describe("retained resources across a websocket transport drop", () => {
 
     await vi.advanceTimersByTimeAsync(100);
     expect(MockWebSocket.instances).toHaveLength(2);
-    latestSocket().deliver(traderStateFrame(12));
+    latestSocket().deliver(traderSnapshotFrame(12));
     await vi.advanceTimersByTimeAsync(0);
     expect(resource.status()).toMatchObject({
       health: "live",
       isConnected: true,
     });
     expect(resource.snapshot()?.slot).toBe(12n);
+
+    release();
+    manager.close();
+    streams.close();
+  });
+
+  it("keeps a position closed during the outage from returning to live state on an early delta", async () => {
+    const streams = createStreams();
+    const manager = createPhoenixTraderStateManager({
+      api: { getTraderStateSnapshot: async () => traderSnapshot },
+      traderState: streams.traderState,
+    });
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    latestSocket().deliver({
+      ...traderSnapshotFrame(11),
+      subaccounts: [
+        {
+          ...traderSnapshot.snapshot.subaccounts[0],
+          positions: [
+            {
+              symbol: "SOL-PERP",
+              positionSequenceNumber: "1",
+              basePositionLots: "2",
+              entryPriceTicks: "100",
+              virtualQuotePositionLots: "-200",
+              unsettledFundingQuoteLots: "0",
+              accumulatedFundingQuoteLots: "0",
+              takeProfitTriggers: [],
+              stopLossTriggers: [],
+              conditionalTakeProfitTriggers: [],
+              conditionalStopLossTriggers: [],
+            },
+          ],
+        },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resource.position(0, "SOL-PERP")?.basePositionLots).toBe("2");
+
+    latestSocket().drop();
+    await vi.advanceTimersByTimeAsync(100);
+    latestSocket().deliver(traderStateFrame(12));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resource.status()).toMatchObject({
+      health: "recovering",
+      isConnected: false,
+    });
+    expect(resource.snapshot()?.slot).toBe(11n);
+
+    latestSocket().deliver(traderSnapshotFrame(12));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resource.status()).toMatchObject({
+      health: "live",
+      isConnected: true,
+    });
+    expect(resource.position(0, "SOL-PERP")).toBeNull();
+    release();
+    manager.close();
+    streams.close();
+  });
+
+  it("keeps trader state recovering when a reconnected socket drops before its first frame is read", async () => {
+    const streams = createStreams();
+    const manager = createPhoenixTraderStateManager({
+      api: { getTraderStateSnapshot: async () => traderSnapshot },
+      traderState: streams.traderState,
+    });
+    const resource = manager.resource({
+      authority: "authority-1",
+      traderPdaIndex: 0,
+    });
+    const release = resource.retain();
+    await vi.advanceTimersByTimeAsync(0);
+
+    latestSocket().deliver(traderStateFrame(11));
+    await vi.advanceTimersByTimeAsync(0);
+    latestSocket().drop();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(MockWebSocket.instances).toHaveLength(2);
+
+    // The second socket's frame is still queued when that socket drops.
+    latestSocket().deliver(traderSnapshotFrame(12));
+    latestSocket().drop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resource.status()).toMatchObject({
+      health: "recovering",
+      isConnected: false,
+    });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    latestSocket().deliver(traderSnapshotFrame(13));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resource.status()).toMatchObject({
+      health: "live",
+      isConnected: true,
+    });
 
     release();
     manager.close();

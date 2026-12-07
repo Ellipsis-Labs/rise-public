@@ -3,7 +3,10 @@ import { createAsyncQueue } from "../../AsyncQueue";
 import type { SubscriptionOptions, WsClient } from "@/ws/types";
 import type { ZodSchema } from "zod";
 import { createSubUnsubMessages } from "./createSubUnsubMessages";
-import { tagStreamConnection } from "@/internal/_streamConnection";
+import {
+  tagStreamConnection,
+  trackLiveStreamConnection,
+} from "@/internal/_streamConnection";
 
 let nextUpdateStreamListenerId = 0;
 
@@ -214,10 +217,13 @@ export function createUpdateStream<
       };
     };
 
-    return {
-      refresh,
-      onTransportDisconnect,
-      [Symbol.asyncIterator]: () => queue[Symbol.asyncIterator](),
-    };
+    return trackLiveStreamConnection(
+      {
+        refresh,
+        onTransportDisconnect,
+        [Symbol.asyncIterator]: () => queue[Symbol.asyncIterator](),
+      },
+      () => connection
+    );
   };
 }

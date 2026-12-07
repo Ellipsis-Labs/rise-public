@@ -19,7 +19,10 @@ import type {
   ExchangeMsg,
   ExchangeSnapshotMsg,
 } from "@/ws/adapters/exchange";
-import type { SpotCollateralStatsUpdate } from "@/ws/adapters/spot-collateral-stats/wire";
+import type {
+  SpotCollateralStatsData,
+  SpotCollateralStatsUpdate,
+} from "@/ws/adapters/spot-collateral-stats/wire";
 import { riskFactorPercentToBps } from "@/units";
 import type {
   ExchangeCacheEvent,
@@ -317,6 +320,13 @@ const isOlderSpotOraclePrice = (
   return incoming.lastUpdateSlot < current.lastUpdateSlot;
 };
 
+const isPositionBefore = (
+  position: { slot: bigint; slotIndex: number },
+  other: { slot: bigint; slotIndex: number }
+): boolean =>
+  position.slot < other.slot ||
+  (position.slot === other.slot && position.slotIndex < other.slotIndex);
+
 const buildIndexedSnapshot = (
   snapshot: ExchangeSnapshotView,
   previous?: IndexedSnapshot | null
@@ -519,7 +529,8 @@ const toRelevantChange = (
 
 const buildState = (
   indexed: IndexedSnapshot | null,
-  current: PhoenixExchangeStoreState
+  current: PhoenixExchangeStoreState,
+  marketsTouched = true
 ): PhoenixExchangeStoreState => ({
   ...current,
   snapshot: indexed?.snapshot ?? null,
@@ -544,7 +555,7 @@ const buildState = (
   spotOraclePricesByAssetIndex:
     indexed?.spotOraclePricesByAssetIndex ??
     EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX,
-  lastUpdatedMs: indexed ? Date.now() : current.lastUpdatedMs,
+  lastUpdatedMs: indexed && marketsTouched ? Date.now() : current.lastUpdatedMs,
 });
 
 export class ExchangeCacheSequenceError extends Error {
@@ -563,6 +574,15 @@ export class ExchangeCacheSequenceError extends Error {
 
 class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
   private indexed: IndexedSnapshot | null;
+  /** The last `spotCollateralStats` batch whose balances were applied. */
+  private lastSpotCollateralStats: SpotCollateralStatsUpdate | null = null;
+  /**
+   * Position of the last full snapshot or `spotCollateralsUpdated` delta.
+   * Unrelated market deltas advance `snapshot.slot` without carrying
+   * collateral balances, so stats batches are ordered against this instead.
+   */
+  private spotCollateralsPosition: { slot: bigint; slotIndex: number } | null =
+    null;
   private readonly listeners = new Set<(event: ExchangeCacheEvent) => void>();
 
   readonly store = createStore<PhoenixExchangeStoreState>(() => ({
@@ -593,6 +613,10 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
       ? buildIndexedSnapshot(initialSnapshot)
       : null;
     if (this.indexed) {
+      this.spotCollateralsPosition = {
+        slot: this.indexed.snapshot.slot,
+        slotIndex: this.indexed.snapshot.slotIndex,
+      };
       this.store.setState((state) => buildState(this.indexed, state));
     }
   }
@@ -629,107 +653,144 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
   applySpotOraclePrices(
     updates: Readonly<Record<number, SpotOraclePrice>>
   ): void {
-    const entries = Object.entries(updates);
-    if (entries.length === 0) {
+    if (Object.keys(updates).length === 0) {
       return;
     }
-    this.store.setState((state) => {
-      const currentPrices =
-        state.spotOraclePricesByAssetIndex ??
-        EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX;
-      const currentAssets =
-        state.spotCollateralsByAssetIndex ??
-        EMPTY_SPOT_COLLATERALS_BY_ASSET_INDEX;
-      let pricesChanged = false;
-      let assetsChanged = false;
-      let nextPrices = currentPrices;
-      let nextAssets = currentAssets;
-
-      for (const [rawIndex, incoming] of entries) {
-        const assetIndex = Number(rawIndex);
-        if (!Number.isInteger(assetIndex)) continue;
-        const currentPrice = currentPrices[assetIndex];
-        if (
-          sameSpotOraclePrice(currentPrice, incoming) ||
-          isOlderSpotOraclePrice(currentPrice, incoming)
-        ) {
-          continue;
-        }
-        const frozenPrice = Object.freeze({ ...incoming });
-        if (!pricesChanged) {
-          nextPrices = { ...currentPrices };
-          pricesChanged = true;
-        }
-        (nextPrices as Record<number, SpotOraclePrice>)[assetIndex] =
-          frozenPrice;
-
-        const existingAsset = currentAssets[assetIndex];
-        if (existingAsset?.spot) {
-          if (!assetsChanged) {
-            nextAssets = { ...currentAssets };
-            assetsChanged = true;
-          }
-          (nextAssets as Record<number, CollateralAssetMetadata>)[assetIndex] =
-            Object.freeze({
-              ...existingAsset,
-              spot: Object.freeze({
-                ...existingAsset.spot,
-                oraclePrice: frozenPrice,
-              }),
-            });
-        }
-      }
-
-      if (!pricesChanged) {
-        return state;
-      }
-
-      let nextSnapshot = state.snapshot;
-      if (state.snapshot && assetsChanged && state.snapshot.spotCollaterals) {
-        const nextSpotCollaterals: CollateralAssetMetadata[] =
-          state.snapshot.spotCollaterals.map(
-            (asset) => nextAssets[asset.assetIndex] ?? asset
-          );
-        Object.freeze(nextSpotCollaterals);
-        nextSnapshot = Object.freeze({
-          ...state.snapshot,
-          spotCollaterals: nextSpotCollaterals,
-        });
-      }
-
-      if (this.indexed) {
-        this.indexed = {
-          ...this.indexed,
-          snapshot: nextSnapshot ?? this.indexed.snapshot,
-          spotOraclePricesByAssetIndex: nextPrices,
-          spotCollateralsByAssetIndex: assetsChanged
-            ? nextAssets
-            : this.indexed.spotCollateralsByAssetIndex,
-        };
-      }
-
-      return {
-        ...state,
-        snapshot: nextSnapshot,
-        spotOraclePricesByAssetIndex: nextPrices,
-        spotCollateralsByAssetIndex: assetsChanged ? nextAssets : currentAssets,
-        lastUpdatedMs: Date.now(),
-      };
-    });
+    this.store.setState((state) => this.patchSpotCollaterals(state, updates));
   }
 
+  /**
+   * Apply live oracle prices and `currGlobalBalance` / `maxGlobalBalance`
+   * from a `spotCollateralStats` batch in one state update. Batches before the
+   * first snapshot are ignored. Balances older than the collateral baseline or
+   * the last applied batch are skipped; oracle prices are always offered and
+   * ordered per asset by `lastUpdateSlot`.
+   */
   applySpotCollateralStats(update: SpotCollateralStatsUpdate): void {
+    if (!this.store.getState().snapshot) {
+      return;
+    }
+    const baseline = this.spotCollateralsPosition;
+    const last = this.lastSpotCollateralStats;
+    const balancesCurrent =
+      !(baseline && isPositionBefore(update, baseline)) &&
+      !(last && isPositionBefore(update, last));
+    if (balancesCurrent) {
+      this.lastSpotCollateralStats = update;
+    }
     const prices: Record<number, SpotOraclePrice> = {};
-    let hasPrices = false;
     for (const asset of update.assets) {
       if (asset.oraclePrice != null) {
         prices[asset.assetIndex] = asset.oraclePrice;
-        hasPrices = true;
       }
     }
-    if (hasPrices) {
-      this.applySpotOraclePrices(prices);
+    this.store.setState((state) =>
+      this.patchSpotCollaterals(
+        state,
+        prices,
+        balancesCurrent ? update.assets : []
+      )
+    );
+  }
+
+  /**
+   * `state` with newer spot oracle prices and, when given, live global
+   * balances applied to the asset index and the snapshot registry. Keeps
+   * `this.indexed` in step.
+   */
+  private patchSpotCollaterals(
+    state: PhoenixExchangeStoreState,
+    priceUpdates: Readonly<Record<number, SpotOraclePrice>>,
+    balanceUpdates: readonly SpotCollateralStatsData[] = []
+  ): PhoenixExchangeStoreState {
+    const currentPrices =
+      state.spotOraclePricesByAssetIndex ??
+      EMPTY_SPOT_ORACLE_PRICES_BY_ASSET_INDEX;
+    const currentAssets =
+      state.spotCollateralsByAssetIndex ??
+      EMPTY_SPOT_COLLATERALS_BY_ASSET_INDEX;
+    let nextPrices = currentPrices;
+    let nextAssets = currentAssets;
+    const patchAsset = (
+      assetIndex: number,
+      patch: Partial<NonNullable<CollateralAssetMetadata["spot"]>>
+    ): void => {
+      const existing = nextAssets[assetIndex];
+      if (!existing?.spot) return;
+      if (nextAssets === currentAssets) {
+        nextAssets = { ...currentAssets };
+      }
+      (nextAssets as Record<number, CollateralAssetMetadata>)[assetIndex] =
+        Object.freeze({
+          ...existing,
+          spot: Object.freeze({ ...existing.spot, ...patch }),
+        });
+    };
+
+    for (const [rawIndex, incoming] of Object.entries(priceUpdates)) {
+      const assetIndex = Number(rawIndex);
+      if (!Number.isInteger(assetIndex)) continue;
+      const currentPrice = currentPrices[assetIndex];
+      if (
+        sameSpotOraclePrice(currentPrice, incoming) ||
+        isOlderSpotOraclePrice(currentPrice, incoming)
+      ) {
+        continue;
+      }
+      const frozenPrice = Object.freeze({ ...incoming });
+      if (nextPrices === currentPrices) {
+        nextPrices = { ...currentPrices };
+      }
+      (nextPrices as Record<number, SpotOraclePrice>)[assetIndex] = frozenPrice;
+      patchAsset(assetIndex, { oraclePrice: frozenPrice });
     }
+
+    for (const stats of balanceUpdates) {
+      const existing = nextAssets[stats.assetIndex]?.spot;
+      if (
+        existing &&
+        (existing.currGlobalBalance !== stats.currGlobalBalance ||
+          existing.maxGlobalBalance !== stats.maxGlobalBalance)
+      ) {
+        patchAsset(stats.assetIndex, {
+          currGlobalBalance: stats.currGlobalBalance,
+          maxGlobalBalance: stats.maxGlobalBalance,
+        });
+      }
+    }
+
+    if (nextPrices === currentPrices && nextAssets === currentAssets) {
+      return state;
+    }
+
+    let nextSnapshot = state.snapshot;
+    if (nextAssets !== currentAssets && state.snapshot?.spotCollaterals) {
+      const nextSpotCollaterals: CollateralAssetMetadata[] =
+        state.snapshot.spotCollaterals.map(
+          (asset) => nextAssets[asset.assetIndex] ?? asset
+        );
+      Object.freeze(nextSpotCollaterals);
+      nextSnapshot = Object.freeze({
+        ...state.snapshot,
+        spotCollaterals: nextSpotCollaterals,
+      });
+    }
+
+    if (this.indexed) {
+      this.indexed = {
+        ...this.indexed,
+        snapshot: nextSnapshot ?? this.indexed.snapshot,
+        spotOraclePricesByAssetIndex: nextPrices,
+        spotCollateralsByAssetIndex: nextAssets,
+      };
+    }
+
+    return {
+      ...state,
+      snapshot: nextSnapshot,
+      spotOraclePricesByAssetIndex: nextPrices,
+      spotCollateralsByAssetIndex: nextAssets,
+    };
   }
 
   market(symbol: string): ExchangeMarketSnapshot | undefined {
@@ -785,7 +846,7 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
     snapshot: ExchangeSnapshotView,
     source: ExchangeCacheSnapshotSource = "http"
   ): void {
-    this.replaceSnapshot(snapshot, source);
+    this.replaceSnapshot(snapshot, source, true);
   }
 
   applySnapshotMessage(message: ExchangeSnapshotMsg): void {
@@ -801,7 +862,8 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
           ? { spotCollaterals: message.spotCollaterals }
           : {}),
       },
-      "websocket"
+      "websocket",
+      true
     );
   }
 
@@ -822,6 +884,7 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
     let nextExchange = current.exchange;
     let nextMarkets = current.markets;
     let nextSpotCollaterals = current.spotCollaterals;
+    let spotCollateralsUpdated = false;
     const events: ExchangeCacheEvent[] = [];
 
     const replaceMarket = (
@@ -870,6 +933,7 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
           break;
         case "spotCollateralsUpdated":
           nextSpotCollaterals = op.assets.map(cloneCollateralAsset);
+          spotCollateralsUpdated = true;
           events.push({
             type: "exchangeUpdated",
             change: "spotCollaterals",
@@ -994,7 +1058,14 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
           ? { spotCollaterals: nextSpotCollaterals }
           : {}),
       },
-      "websocket"
+      "websocket",
+      spotCollateralsUpdated,
+      // A registry-only delta leaves every market and the exchange as they
+      // were; keeping the timestamp keeps per-market projections stable.
+      !spotCollateralsUpdated ||
+        message.ops.some(
+          (op) => op.kind !== "spotCollateralsUpdated" && op.kind !== "unknown"
+        )
     );
 
     for (const event of events) {
@@ -1064,13 +1135,29 @@ class PhoenixExchangeCacheStoreImpl implements PhoenixExchangeCacheStore {
 
   private replaceSnapshot(
     snapshot: ExchangeSnapshotView | Readonly<ExchangeSnapshotView>,
-    source: ExchangeCacheSnapshotSource
+    source: ExchangeCacheSnapshotSource,
+    carriesSpotCollaterals: boolean,
+    marketsTouched = true
   ): void {
     this.indexed = buildIndexedSnapshot(
       snapshot as ExchangeSnapshotView,
       this.indexed
     );
-    this.store.setState((state) => buildState(this.indexed, state));
+    if (carriesSpotCollaterals || this.spotCollateralsPosition === null) {
+      this.spotCollateralsPosition = {
+        slot: this.indexed.snapshot.slot,
+        slotIndex: this.indexed.snapshot.slotIndex,
+      };
+    }
+    // Collateral balances older than the last stats batch would roll it
+    // back; reapply it.
+    const stats = this.lastSpotCollateralStats;
+    const reapply =
+      stats !== null && isPositionBefore(this.spotCollateralsPosition, stats);
+    this.store.setState((state) => {
+      const next = buildState(this.indexed, state, marketsTouched);
+      return reapply ? this.patchSpotCollaterals(next, {}, stats.assets) : next;
+    });
     this.emit({
       type: "snapshotApplied",
       source,

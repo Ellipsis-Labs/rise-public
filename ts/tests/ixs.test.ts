@@ -867,6 +867,37 @@ describe("ix operations", () => {
       })
     ).rejects.toThrow("Cancel order requires priceInTicks or price");
   });
+
+  it("forwards withFee from buildWithdrawIxs to the withdraw instruction", async () => {
+    const operations = createPhoenixIxOperations({
+      ...createTestOperationContext([]),
+      resolveExchangeInstructionAccounts: async () => resolvedDepositExchange,
+      resolveEmberAccounts: async () => ({
+        emberState: resolvedDepositExchange.emberState,
+        emberVault: resolvedDepositExchange.emberVault,
+      }),
+      resolveTraderAccount: async () => resolvedDepositTrader.traderAccount,
+      resolveTraderTokenAccounts: async () => ({
+        phoenixTokenAccount: resolvedDepositTrader.phoenixTokenAccount,
+        usdcTokenAccount: resolvedDepositTrader.usdcTokenAccount,
+      }),
+    });
+
+    for (const [withFee, discriminant] of [
+      [undefined, DISCRIMINANTS.WITHDRAW_FUNDS],
+      [false, DISCRIMINANTS.WITHDRAW_FUNDS],
+      [true, DISCRIMINANTS.WITHDRAW_FUNDS_WITH_FEE],
+    ] as const) {
+      const result = await operations.buildWithdrawIxs({
+        authority: resolvedDepositTrader.authority,
+        amount: 1000n,
+        withFee,
+      });
+      expect(Array.from(result.named.withdrawFunds.data.slice(0, 8))).toEqual(
+        Array.from(discriminant)
+      );
+    }
+  });
 });
 
 describe("resolved ix builders", () => {

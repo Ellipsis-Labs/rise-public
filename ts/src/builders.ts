@@ -1117,6 +1117,8 @@ export const buildWithdrawFunds = async (
   params: {
     authority: Authority;
     amount: bigint;
+    /** Emit `WithdrawFundsWithFee`. Defaults to `false`. */
+    withFee?: boolean;
   },
   client: PhoenixInstructionClient,
   traderPdaIndex = 0,

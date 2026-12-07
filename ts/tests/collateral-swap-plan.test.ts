@@ -35,7 +35,7 @@ import {
   type Address,
   type Instruction,
 } from "@solana/kit";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 const mintAddress = (value: string) =>
   getMintAddressDecoder().decode(getAddressEncoder().encode(address(value)));
@@ -749,6 +749,56 @@ describe("parseCollateralSwapPlan", () => {
       ).toBe(false);
     }
   );
+
+  it("accepts a self-paid plan without an attestation but still requires one when sponsored", () => {
+    const instruction = createSwapInstruction();
+    // Deployments without a sponsorship attestation key omit it; a trader
+    // paying its own fees has nothing for the sponsor to verify.
+    const selfPaid = parse(
+      createSwapPlanPayload({
+        instruction,
+        sponsorshipAttestation: null,
+        transaction: compileSwapTransaction(instruction, AUTHORITY),
+      }),
+      { feePayer: AUTHORITY }
+    );
+    expect(selfPaid.sponsorshipAttestation).toBeUndefined();
+    expect(selfPaid.signer).toBe(AUTHORITY);
+
+    expect(() =>
+      parse(createSwapPlanPayload({ sponsorshipAttestation: null }))
+    ).toThrow("missing_attestation");
+  });
+
+  it("types the attestation as present when requireAttestation is true and enforces it for self-paid plans", () => {
+    const attested = parseCollateralSwapPlan({
+      ...expectations,
+      requireAttestation: true,
+      payload: createSwapPlanPayload(),
+    });
+    expectTypeOf(attested.sponsorshipAttestation).toEqualTypeOf<string>();
+    const attestation: string = attested.sponsorshipAttestation;
+    expect(attestation).toBe(ATTESTATION);
+
+    const general = parse(createSwapPlanPayload());
+    expectTypeOf(general.sponsorshipAttestation).toEqualTypeOf<
+      string | undefined
+    >();
+
+    const instruction = createSwapInstruction();
+    expect(() =>
+      parseCollateralSwapPlan({
+        ...expectations,
+        feePayer: AUTHORITY,
+        requireAttestation: true,
+        payload: createSwapPlanPayload({
+          instruction,
+          sponsorshipAttestation: null,
+          transaction: compileSwapTransaction(instruction, AUTHORITY),
+        }),
+      })
+    ).toThrow("missing_attestation");
+  });
 
   it("rejects malformed or ambiguous instruction responses", () => {
     expect(() => parse({})).toThrow();

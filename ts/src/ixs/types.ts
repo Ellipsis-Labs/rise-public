@@ -27,6 +27,32 @@ import type { UncrossCrankIx } from "@/core/ixBuilders/UncrossCrank";
 import type { WithdrawFundsIx } from "@/core/ixBuilders/WithdrawFunds";
 import type { WithdrawToTargetLeverageIx } from "@/core/ixBuilders/WithdrawToTargetLeverage";
 import type { HawkeyeIx } from "@/hawkeye";
+import type {
+  CloseAndSweepIsolatedSubaccountFlowParams,
+  CloseAndSweepIsolatedSubaccountFlowResult,
+  NativeSolDepositFlowParams,
+  NativeSolDepositFlowResult,
+  PlaceLimitOrderFlowParams,
+  PlaceLimitOrderFlowResult,
+  PlaceLimitOrderWithConditionalsFlowParams,
+  PlaceLimitOrderWithConditionalsFlowResult,
+  PlaceMarketOrderFlowParams,
+  PlaceMarketOrderFlowResult,
+  PlaceMultiLimitOrderFlowParams,
+  PlaceMultiLimitOrderFlowResult,
+  SpotDepositFlowParams,
+  SpotDepositFlowResult,
+} from "@/flows";
+import type {
+  SpotDepositSinkFlowParams,
+  SpotDepositSinkFlowResult,
+  SweepExcessCollateralFlowParams,
+  SweepExcessCollateralFlowResult,
+  TransferSpotCollateralFlowParams,
+  TransferSpotCollateralFlowResult,
+  WithdrawSpotCollateralFlowParams,
+  WithdrawSpotCollateralFlowResult,
+} from "@/spotCollateralFlows";
 import type { PhoenixOrderPacketBuilders } from "@/orderPackets";
 import type {
   ActiveTraderBufferAddressArray,
@@ -275,6 +301,8 @@ export interface ClientWithdrawInput {
   feePayer?: Authority;
   traderPdaIndex?: number;
   traderSubaccountIndex?: number;
+  /** Emit `WithdrawFundsWithFee` instead of `WithdrawFunds`. */
+  withFee?: boolean;
 }
 
 export interface ClientTransferCollateralInput {
@@ -576,6 +604,8 @@ export interface ResolvedWithdrawFundsIxInput {
     destinationTokenAccount: TokenAccountAddress;
   };
   amount: bigint;
+  /** Emit `WithdrawFundsWithFee` instead of `WithdrawFunds`. */
+  withFee?: boolean;
 }
 
 export interface ResolvedTransferCollateralIxInput {
@@ -697,6 +727,8 @@ export interface BuildWithdrawIxsResolvedInput {
     phoenixTokenAccount: TokenAccountAddress;
   };
   amount: bigint;
+  /** Emit `WithdrawFundsWithFee` instead of `WithdrawFunds`. */
+  withFee?: boolean;
 }
 
 export interface DepositIxsResult {
@@ -719,7 +751,100 @@ export interface WithdrawIxsResult {
   };
 }
 
-export interface PhoenixIxClient {
+/**
+ * `buildCloseAndSweepIsolatedSubaccountFlow` input for `PhoenixIxClient`,
+ * which has no market-data client to derive a close price from.
+ */
+export type ClientCloseAndSweepIsolatedSubaccountInput = Omit<
+  CloseAndSweepIsolatedSubaccountFlowParams,
+  "close"
+> & {
+  close?: NonNullable<CloseAndSweepIsolatedSubaccountFlowParams["close"]> & {
+    priceInTicksLimit: Ticks;
+  };
+};
+
+/**
+ * `buildPlaceMarketOrderFlow` input for `PhoenixIxClient`, which has no
+ * market-data client to derive a slippage limit from.
+ */
+export type ClientPlaceMarketOrderFlowInput = PlaceMarketOrderFlowParams & {
+  priceInTicksLimit: Ticks;
+};
+
+/**
+ * Composite order flows on `PhoenixIxClient`: isolated register/sync/fund,
+ * the placement, then the sweep back to subaccount 0. With `flight`
+ * configured on the client, only the placement instruction is wrapped in a
+ * Flight proxy; every other instruction stays native Phoenix. An isolated
+ * flow without `subaccountIndex`, or with `registerIfMissing`, reads
+ * accounts and needs `rpc` on the client.
+ */
+export interface PhoenixIxOrderFlows {
+  /** See `buildPlaceLimitOrderFlow`. */
+  buildPlaceLimitOrderFlow(
+    params: PlaceLimitOrderFlowParams
+  ): Promise<PlaceLimitOrderFlowResult>;
+  /** See `buildPlaceLimitOrderWithConditionalsFlow`. */
+  buildPlaceLimitOrderWithConditionalsFlow(
+    params: PlaceLimitOrderWithConditionalsFlowParams
+  ): Promise<PlaceLimitOrderWithConditionalsFlowResult>;
+  /** See `buildPlaceMarketOrderFlow`. */
+  buildPlaceMarketOrderFlow(
+    params: ClientPlaceMarketOrderFlowInput
+  ): Promise<PlaceMarketOrderFlowResult>;
+  /**
+   * See `buildPlaceMultiLimitOrderFlow`. An isolated ladder without
+   * `subaccountIndex` allocates a child, which needs `rpc` on the client.
+   */
+  buildPlaceMultiLimitOrderFlow(
+    params: PlaceMultiLimitOrderFlowParams
+  ): Promise<PlaceMultiLimitOrderFlowResult>;
+}
+
+/**
+ * Multi-instruction spot collateral flows on `PhoenixIxClient`. Each returns
+ * the flow's ordered `instructions` for one transaction plus `named` handles.
+ * Exchange accounts come from the client's exchange metadata.
+ */
+export interface PhoenixIxSpotCollateralFlows {
+  /** See `buildNativeSolDepositFlow`. */
+  buildNativeSolDeposit(
+    params: NativeSolDepositFlowParams
+  ): Promise<NativeSolDepositFlowResult>;
+  /** See `buildSpotDepositFlow`. */
+  buildSpotDeposit(
+    params: SpotDepositFlowParams
+  ): Promise<SpotDepositFlowResult>;
+  /** See `buildSpotDepositSinkFlow`. */
+  buildSpotDepositSink(
+    params: SpotDepositSinkFlowParams
+  ): Promise<SpotDepositSinkFlowResult>;
+  /** See `buildWithdrawSpotCollateralFlow`. */
+  buildWithdrawSpotCollateral(
+    params: WithdrawSpotCollateralFlowParams
+  ): Promise<WithdrawSpotCollateralFlowResult>;
+  /** See `buildSweepExcessCollateralFlow`. */
+  buildSweepExcessCollateral(
+    params: SweepExcessCollateralFlowParams
+  ): Promise<SweepExcessCollateralFlowResult>;
+  /** See `buildTransferSpotCollateralFlow`. */
+  buildTransferSpotCollateral(
+    params: TransferSpotCollateralFlowParams
+  ): Promise<TransferSpotCollateralFlowResult>;
+  /** See `buildCloseAndSweepIsolatedSubaccountFlow`. */
+  buildCloseAndSweepIsolatedSubaccount(
+    params: ClientCloseAndSweepIsolatedSubaccountInput
+  ): Promise<CloseAndSweepIsolatedSubaccountFlowResult>;
+}
+
+export type PhoenixIxOperations = Omit<
+  PhoenixIxClient,
+  keyof PhoenixIxSpotCollateralFlows | keyof PhoenixIxOrderFlows
+>;
+
+export interface PhoenixIxClient
+  extends PhoenixIxSpotCollateralFlows, PhoenixIxOrderFlows {
   orderPackets: PhoenixOrderPacketBuilders;
   buildCancelAll(params: ClientCancelAllInput): Promise<CancelAllIx>;
   buildCancelOrdersById(

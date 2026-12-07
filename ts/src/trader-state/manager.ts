@@ -5,7 +5,11 @@ import {
   normalizeBackgroundError,
   runRetryLoop,
 } from "@/internal/_resourceRuntime";
-import { streamConnectionKey } from "@/internal/_streamConnection";
+import {
+  liveStreamConnectionOf,
+  streamConnectionKey,
+  streamConnectionOf,
+} from "@/internal/_streamConnection";
 import { buildSubaccountMarginInputsFromSnapshot } from "@/margin/snapshot";
 import type {
   TraderStateMarketLimitOrderRow,
@@ -1068,10 +1072,26 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
   private streamPromise: Promise<void> | null = null;
   private streamAbort: AbortController | null = null;
   private streamEpoch = 0;
+  /** Iterable the current stream epoch reads from. */
+  private streamSource: object | null = null;
   /** Connection that delivered the last live message. */
   private liveConnection: string | null = null;
+  /** Transport connection of the last live message in this epoch. */
+  private liveTransportConnection: number | undefined;
   /** True until the current connection's first snapshot is applied. */
   private awaitingLiveBaseline = true;
+  /**
+   * Lowest transport connection in this epoch opened after the last socket
+   * drop. Frames tagged with an earlier connection were queued by a dropped
+   * socket, including one that dropped before any of its frames were read.
+   */
+  private freshConnection = 0;
+  /**
+   * True from a dropped socket until the reconnected stream's snapshot
+   * applies. Deltas meanwhile may come from the dropped socket's queue, so
+   * they contribute history only and cannot restore live health.
+   */
+  private awaitingReconnectSnapshot = false;
   /**
    * Slot of the HTTP snapshot the current state came from. Live deltas below
    * it only contribute history; cleared once a live snapshot is applied.
@@ -1332,11 +1352,15 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
       },
       stream: (signal) => {
         this.streamEpoch += 1;
-        return this.config.traderState!(
+        this.freshConnection = 0;
+        this.liveTransportConnection = undefined;
+        const source = this.config.traderState!(
           this.authority,
           this.traderPdaIndex,
           signal
         );
+        this.streamSource = source;
+        return source;
       },
       onMessage: (update) => {
         const message: TraderStateServerMessage = {
@@ -1352,9 +1376,21 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
           subaccounts: update.subaccounts ?? [],
           deltas: update.deltas ?? [],
         };
+        const transportConnection = streamConnectionOf(update);
+        if (
+          transportConnection !== undefined &&
+          transportConnection < this.freshConnection
+        ) {
+          // Queued by a dropped socket.
+          if (message.messageType === "delta") {
+            this.applyHistoryOnlyDelta(message);
+          }
+          return;
+        }
         const connection = streamConnectionKey(this.streamEpoch, update);
         if (connection !== this.liveConnection) {
           this.liveConnection = connection;
+          this.liveTransportConnection = transportConnection;
           this.resetConnectionOrdering();
         }
         this.applyLiveMessage(message);
@@ -1367,6 +1403,15 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
         }));
       },
       onTransportDisconnect: () => {
+        // The transport may already be on a socket whose frames are still
+        // queued; prefer its count over the last connection read.
+        const dropped =
+          liveStreamConnectionOf(this.streamSource) ??
+          this.liveTransportConnection;
+        if (dropped !== undefined) {
+          this.freshConnection = Math.max(this.freshConnection, dropped + 1);
+        }
+        this.awaitingReconnectSnapshot = true;
         const current = this.store.getState().status;
         if (!current.isConnected && current.health !== "bootstrapped") return;
         this.updateStatus((status) => ({
@@ -1449,6 +1494,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     }
 
     this.awaitingLiveBaseline = false;
+    this.awaitingReconnectSnapshot = false;
     this.fetchFloorSlot = null;
     let next: PhoenixTraderStateStoreState = {
       ...buildStateFromSnapshotMessage(
@@ -1511,8 +1557,36 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     }
   }
 
+  /**
+   * Records a delta's history without changing state, sequence watermarks,
+   * or status.
+   */
+  private applyHistoryOnlyDelta(message: TraderStateServerMessage): void {
+    const current = this.store.getState();
+    if (current.snapshot === null) {
+      return;
+    }
+    const next = applyDeltaMessage(
+      current,
+      message,
+      (message.deltas ?? []).map((delta) => ({
+        delta,
+        historyOnly: true,
+        slot: message.slot,
+      })),
+      true,
+      Date.now(),
+      current.status.health
+    );
+    this.store.setState({ ...next, status: current.status }, true);
+  }
+
   private applyLiveDelta(message: TraderStateServerMessage): void {
     if (this.store.getState().snapshot === null) {
+      return;
+    }
+    if (this.awaitingReconnectSnapshot) {
+      this.applyHistoryOnlyDelta(message);
       return;
     }
     const applications: SubaccountDeltaApplication[] = [];

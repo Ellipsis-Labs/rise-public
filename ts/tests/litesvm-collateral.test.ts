@@ -66,7 +66,13 @@ describe("LiteSVM multi-collateral helpers", () => {
         exchange.addCollateral(new CollateralConfig("TEST", 6, 5_000_000.0))
       ).rejects.toBeInstanceOf(CollateralError);
 
-      await exchange.addCollateral(new CollateralConfig("TEST", 6, 2.0));
+      // A plain object without `options`, as callers passed before risk
+      // options existed, still registers with the default risk parameters.
+      await exchange.addCollateral({
+        symbol: "TEST",
+        decimals: 6,
+        priceUsd: 2.0,
+      });
       await expect(
         exchange.setCollateralPrice("TEST", 5_000_000.0)
       ).rejects.toBeInstanceOf(CollateralError);

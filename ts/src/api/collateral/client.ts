@@ -2,6 +2,8 @@ import {
   fetchCollateralSwapPlan,
   type CollateralSwapPlanRequest,
   type CollateralSwapPlan,
+  type AttestedCollateralSwapPlan,
+  type AttestedCollateralSwapPlanRequest,
 } from "./swapPlan";
 import {
   BuildSwapTransactionRequestSchema,
@@ -14,6 +16,8 @@ import { get, post } from "@/http/transport";
 import type { ParamValue } from "@/http/transport";
 import type {
   CollateralAssetsResponse,
+  CollateralEventCategory,
+  CollateralEventV2,
   CollateralHistoryRequest,
   CollateralHistoryResponse,
   CollateralHistoryV2Request,
@@ -43,6 +47,178 @@ const buildCollateralHistoryQuery = (
   return Object.keys(params).length > 0 ? params : undefined;
 };
 
+/** Pacing and cancellation for the auto-paginating collateral history helpers. */
+export interface CollateralHistoryPacingOptions {
+  /** Base wait between page requests, in milliseconds. Defaults to 100. */
+  pageDelayMs?: number;
+  /**
+   * Upper bound of a uniformly random extra wait added to `pageDelayMs`, in
+   * milliseconds. Defaults to 50.
+   */
+  pageJitterMs?: number;
+  /** Rejects the scan before the next request or during a wait between pages. */
+  signal?: AbortSignal;
+}
+
+/** Options for the auto-paginating collateral history V2 helpers. */
+export interface CollateralHistoryV2PaginationOptions extends CollateralHistoryPacingOptions {
+  /** Events per request. Defaults to 1000. */
+  pageSize?: number;
+  /** Stop after this many pages. Unbounded by default. */
+  maxPages?: number;
+  /** Keep only events for this trader subaccount (`0` is cross margin). */
+  subaccountIndex?: number;
+  /** Keep only events for this collateral asset. */
+  assetIndex?: number;
+  /** Keep only events in these categories. */
+  category?: CollateralEventCategory | readonly CollateralEventCategory[];
+}
+
+const DEFAULT_HISTORY_PAGE_SIZE = 1000;
+const DEFAULT_HISTORY_PAGE_DELAY_MS = 100;
+const DEFAULT_HISTORY_PAGE_JITTER_MS = 50;
+
+const abortError = (signal: AbortSignal): Error => {
+  if (signal.reason instanceof Error) return signal.reason;
+  const error = new Error(
+    typeof signal.reason === "string"
+      ? signal.reason
+      : "The operation was aborted"
+  );
+  error.name = "AbortError";
+  return error;
+};
+
+const throwIfAborted = (signal: AbortSignal | undefined): void => {
+  if (signal?.aborted) throw abortError(signal);
+};
+
+const nonNegativeMs = (name: string, value: number): number => {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} must be a finite number >= 0, got ${value}`);
+  }
+  return value;
+};
+
+/**
+ * Validates pacing options up front and returns a function that waits between
+ * two page requests. The wait rejects as soon as `signal` aborts.
+ */
+const historyPageWaiter = (
+  options: CollateralHistoryPacingOptions
+): (() => Promise<void>) => {
+  const delayMs = nonNegativeMs(
+    "pageDelayMs",
+    options.pageDelayMs ?? DEFAULT_HISTORY_PAGE_DELAY_MS
+  );
+  const jitterMs = nonNegativeMs(
+    "pageJitterMs",
+    options.pageJitterMs ?? DEFAULT_HISTORY_PAGE_JITTER_MS
+  );
+  const { signal } = options;
+  return async () => {
+    throwIfAborted(signal);
+    const waitMs = delayMs + Math.random() * jitterMs;
+    if (waitMs <= 0) return;
+    await new Promise<void>((resolve, reject) => {
+      let onAbort: (() => void) | undefined;
+      const timer = setTimeout(() => {
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, waitMs);
+      if (signal) {
+        onAbort = () => {
+          clearTimeout(timer);
+          reject(abortError(signal));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  };
+};
+
+/**
+ * Follows `nextCursor` until the server reports no more pages or `maxPages`
+ * pages have been fetched, waiting between pages but never after the last.
+ */
+const paginateHistory = async <T>(
+  fetchPage: (nextCursor: string | undefined) => Promise<{
+    data: T[];
+    hasMore: boolean;
+    nextCursor?: string | null;
+  }>,
+  options: CollateralHistoryPacingOptions & { maxPages?: number },
+  onPage: (data: T[]) => void
+): Promise<void> => {
+  const waitForNextPage = historyPageWaiter(options);
+  let cursor: string | undefined;
+  for (let page = 0; ; page += 1) {
+    throwIfAborted(options.signal);
+    const response = await fetchPage(cursor);
+    onPage(response.data);
+    if (!response.hasMore) return;
+    // Without a cursor the next request would refetch the first page forever.
+    if (!response.nextCursor) {
+      throw new Error(
+        `Collateral history page ${page} reported more events without a nextCursor`
+      );
+    }
+    cursor = response.nextCursor;
+    if (options.maxPages !== undefined && page + 1 >= options.maxPages) return;
+    await waitForNextPage();
+  }
+};
+
+const collateralEventV2Filter = (
+  options: CollateralHistoryV2PaginationOptions
+): ((event: CollateralEventV2) => boolean) => {
+  const categories =
+    options.category === undefined
+      ? undefined
+      : new Set<CollateralEventCategory>(
+          typeof options.category === "string"
+            ? [options.category]
+            : options.category
+        );
+  return (event) =>
+    (options.subaccountIndex === undefined ||
+      event.traderSubaccountIndex === options.subaccountIndex) &&
+    (options.assetIndex === undefined ||
+      event.assetIndex === options.assetIndex) &&
+    (categories === undefined || categories.has(event.category));
+};
+
+const paginateCollateralHistoryV2 = async (
+  fetchPage: (
+    request: Pick<CollateralHistoryV2Request, "limit" | "nextCursor">
+  ) => Promise<CollateralHistoryV2Response>,
+  options: CollateralHistoryV2PaginationOptions
+): Promise<CollateralEventV2[]> => {
+  const pageSize = options.pageSize ?? DEFAULT_HISTORY_PAGE_SIZE;
+  if (!Number.isInteger(pageSize) || pageSize <= 0) {
+    throw new Error(`pageSize must be a positive integer, got ${pageSize}`);
+  }
+  const { maxPages } = options;
+  if (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 0)) {
+    throw new RangeError(
+      `maxPages must be a non-negative integer, got ${maxPages}`
+    );
+  }
+  const keep = collateralEventV2Filter(options);
+  const events: CollateralEventV2[] = [];
+  if (maxPages === 0) return events;
+  await paginateHistory(
+    (nextCursor) => fetchPage({ limit: pageSize, nextCursor }),
+    options,
+    (data) => {
+      for (const event of data) {
+        if (keep(event)) events.push(event);
+      }
+    }
+  );
+  return events;
+};
+
 export class V1CollateralClient {
   constructor(private readonly http: HttpTransport) {}
 
@@ -58,6 +234,12 @@ export class V1CollateralClient {
     );
   }
 
+  buildValidatedSwapTransaction(
+    request: AttestedCollateralSwapPlanRequest
+  ): Promise<AttestedCollateralSwapPlan>;
+  buildValidatedSwapTransaction(
+    request: CollateralSwapPlanRequest
+  ): Promise<CollateralSwapPlan>;
   async buildValidatedSwapTransaction(
     request: CollateralSwapPlanRequest
   ): Promise<CollateralSwapPlan> {
@@ -163,48 +345,40 @@ export class V1CollateralClient {
     request?: Omit<
       CollateralHistoryRequest,
       "limit" | "nextCursor" | "pdaIndex"
-    >
+    >,
+    pacing: CollateralHistoryPacingOptions = {}
   ): Promise<CollateralHistoryResponse["data"]> {
     const allEvents: CollateralHistoryResponse["data"] = [];
-    let cursor: string | undefined;
-    let hasMore = true;
-
-    while (hasMore) {
-      const response = await this.getUserCollateralHistory(userPubkey, {
-        ...request,
-        limit: pageSize,
-        nextCursor: cursor,
-      });
-
-      allEvents.push(...response.data);
-      hasMore = response.hasMore;
-      cursor = response.nextCursor ?? undefined;
-    }
-
+    await paginateHistory(
+      (nextCursor) =>
+        this.getUserCollateralHistory(userPubkey, {
+          ...request,
+          limit: pageSize,
+          nextCursor,
+        }),
+      pacing,
+      (data) => allEvents.push(...data)
+    );
     return allEvents;
   }
 
   async getAllTraderCollateralHistory(
     authority: string,
     pageSize = 1000,
-    request?: Omit<CollateralHistoryRequest, "limit" | "nextCursor">
+    request?: Omit<CollateralHistoryRequest, "limit" | "nextCursor">,
+    pacing: CollateralHistoryPacingOptions = {}
   ): Promise<CollateralHistoryResponse["data"]> {
     const allEvents: CollateralHistoryResponse["data"] = [];
-    let cursor: string | undefined;
-    let hasMore = true;
-
-    while (hasMore) {
-      const response = await this.getTraderCollateralHistory(authority, {
-        ...request,
-        limit: pageSize,
-        nextCursor: cursor,
-      });
-
-      allEvents.push(...response.data);
-      hasMore = response.hasMore;
-      cursor = response.nextCursor ?? undefined;
-    }
-
+    await paginateHistory(
+      (nextCursor) =>
+        this.getTraderCollateralHistory(authority, {
+          ...request,
+          limit: pageSize,
+          nextCursor,
+        }),
+      pacing,
+      (data) => allEvents.push(...data)
+    );
     return allEvents;
   }
 
@@ -214,24 +388,70 @@ export class V1CollateralClient {
     request?: Omit<
       CollateralHistoryRequest,
       "limit" | "nextCursor" | "pdaIndex"
-    >
+    >,
+    pacing: CollateralHistoryPacingOptions = {}
   ): Promise<CollateralHistoryResponse["data"]> {
     const allEvents: CollateralHistoryResponse["data"] = [];
-    let cursor: string | undefined;
-    let hasMore = true;
-
-    while (hasMore) {
-      const response = await this.getTraderPdaCollateralHistory(traderPubkey, {
-        ...request,
-        limit: pageSize,
-        nextCursor: cursor,
-      });
-
-      allEvents.push(...response.data);
-      hasMore = response.hasMore;
-      cursor = response.nextCursor ?? undefined;
-    }
-
+    await paginateHistory(
+      (nextCursor) =>
+        this.getTraderPdaCollateralHistory(traderPubkey, {
+          ...request,
+          limit: pageSize,
+          nextCursor,
+        }),
+      pacing,
+      (data) => allEvents.push(...data)
+    );
     return allEvents;
+  }
+
+  /**
+   * Every collateral history V2 event for a user across trader PDAs and
+   * collateral assets, newest first, fetched page by page. Subaccount, asset,
+   * and category filters are applied to each page client-side.
+   */
+  async getAllUserCollateralHistoryV2(
+    userPubkey: string,
+    options: CollateralHistoryV2PaginationOptions = {}
+  ): Promise<CollateralEventV2[]> {
+    return paginateCollateralHistoryV2(
+      (page) => this.getUserCollateralHistoryV2(userPubkey, page),
+      options
+    );
+  }
+
+  /**
+   * Every collateral history V2 event for one trader PDA of `authority`
+   * (`pdaIndex`, default 0 on the server), newest first. Filters as in
+   * `getAllUserCollateralHistoryV2`.
+   */
+  async getAllTraderCollateralHistoryV2(
+    authority: string,
+    options: CollateralHistoryV2PaginationOptions & { pdaIndex?: number } = {}
+  ): Promise<CollateralEventV2[]> {
+    return paginateCollateralHistoryV2(
+      (page) =>
+        this.getTraderCollateralHistoryV2(authority, {
+          ...page,
+          ...(options.pdaIndex === undefined
+            ? {}
+            : { pdaIndex: options.pdaIndex }),
+        }),
+      options
+    );
+  }
+
+  /**
+   * Every collateral history V2 event for one trader account, by its trader
+   * pubkey, newest first. Filters as in `getAllUserCollateralHistoryV2`.
+   */
+  async getAllTraderPdaCollateralHistoryV2(
+    traderPubkey: string,
+    options: CollateralHistoryV2PaginationOptions = {}
+  ): Promise<CollateralEventV2[]> {
+    return paginateCollateralHistoryV2(
+      (page) => this.getTraderPdaCollateralHistoryV2(traderPubkey, page),
+      options
+    );
   }
 }

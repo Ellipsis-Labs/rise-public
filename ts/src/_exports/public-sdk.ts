@@ -401,12 +401,43 @@ export {
 } from "../builders";
 
 export {
+  buildSpotDepositSinkFlow,
+  buildSweepExcessCollateralFlow,
+  buildTransferSpotCollateralFlow,
+  buildWithdrawSpotCollateralFlow,
+  spotCollateralFlowAssetsFromBalances,
+  type SpotCollateralFlowAsset,
+  type SpotCollateralTransferLeg,
+  type SpotCollateralWithdrawAction,
+  type SpotDepositSinkFlowInstructions,
+  type SpotDepositSinkFlowParams,
+  type SpotDepositSinkFlowResult,
+  type SweepExcessCollateralFlowInstructions,
+  type SweepExcessCollateralFlowParams,
+  type SweepExcessCollateralFlowResult,
+  type TransferSpotCollateralFlowInstructions,
+  type TransferSpotCollateralFlowParams,
+  type TransferSpotCollateralFlowResult,
+  type WithdrawSpotCollateralFlowInstructions,
+  type WithdrawSpotCollateralFlowParams,
+  type WithdrawSpotCollateralFlowResult,
+} from "../spotCollateralFlows";
+
+export {
+  buildCloseAndSweepIsolatedSubaccountFlow,
+  type CloseAndSweepIsolatedSubaccountFlowInstructions,
+  type CloseAndSweepIsolatedSubaccountFlowParams,
+  type CloseAndSweepIsolatedSubaccountFlowResult,
+} from "../flows";
+
+export {
   buildDepositFlow,
   buildFlameAtomicDepositFlow,
   buildFlameDepositFundingFlow,
   buildGrantEscrowPermissionFlow,
   buildNativeSolDepositFlow,
   buildPlaceLimitOrderFlow,
+  buildPlaceLimitOrderWithConditionalsFlow,
   buildSpotDepositFlow,
   buildPlaceMarketOrderFlow,
   buildPlaceMultiLimitOrderFlow,
@@ -434,6 +465,9 @@ export {
   type PlaceLimitOrderFlowInstructions,
   type PlaceLimitOrderFlowParams,
   type PlaceLimitOrderFlowResult,
+  type PlaceLimitOrderWithConditionalsFlowInstructions,
+  type PlaceLimitOrderWithConditionalsFlowParams,
+  type PlaceLimitOrderWithConditionalsFlowResult,
   type PlaceMarketOrderFlowInstructions,
   type PlaceMarketOrderFlowParams,
   type PlaceMarketOrderFlowResult,

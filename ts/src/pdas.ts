@@ -108,9 +108,17 @@ export const getPhoenixSplineCollectionAddress = async (
   return pda as SplineCollectionAddress;
 };
 
+const assertSeedByte = (name: string, value: number): void => {
+  if (!Number.isInteger(value) || value < 0 || value > 255) {
+    throw new Error(`${name} must be an integer in 0..=255; got ${value}`);
+  }
+};
+
 export const getPhoenixTraderSubaccountAddress = async (
   params: TraderSubaccountAddressParams
 ): Promise<TraderAddress> => {
+  assertSeedByte("traderPdaIndex", params.traderPdaIndex);
+  assertSeedByte("subaccountIndex", params.subaccountIndex);
   const [pda] = await getProgramDerivedAddress({
     programAddress: params.phoenixProgramAddress ?? getPhoenixProgramAddress(),
     seeds: [

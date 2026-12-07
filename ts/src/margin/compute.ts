@@ -112,8 +112,17 @@ export interface MarginCalculator {
 export const createMarginCalculator = (
   markets: MarketParams[],
   spotCollaterals?: SpotCollateralParams[]
+): MarginCalculator =>
+  marginCalculatorFromNormalized(
+    buildNormalizedMarketParamsBySymbol(markets),
+    spotCollaterals
+  );
+
+/** `createMarginCalculator` over markets that are already normalized. */
+export const marginCalculatorFromNormalized = (
+  normalized: NormalizedMarketParamsBySymbol,
+  spotCollaterals?: SpotCollateralParams[]
 ): MarginCalculator => {
-  const normalized = buildNormalizedMarketParamsBySymbol(markets);
   const withSpotCollaterals = (
     options?: MarginCalculationOptions
   ): MarginCalculationOptions | undefined =>
@@ -279,13 +288,14 @@ export const computeSubaccountMarginFromInputs = (
     return a.orderSequenceNumber.localeCompare(b.orderSequenceNumber);
   });
 
-  const spotInputs =
-    inputs.spotCollaterals ??
+  const spotInputs = mergeSpotCollateralInputs(
+    inputs.spotCollaterals,
     spotCollateralInputsFromBalances(
       inputs,
       marketsBySymbol,
       options?.spotCollateralParams
-    );
+    )
+  );
   const spotCollaterals = spotInputs.map((spot) =>
     valueSpotCollateral(spot, marketsBySymbol)
   );
@@ -418,6 +428,24 @@ export const spotCollateralBalancesFromInputs = (
     balances[nativeSolKey] = inputs.nativeSolCollateralLamports;
   }
   return balances;
+};
+
+/**
+ * `spotCollaterals` stays authoritative for the assets it lists; balances for
+ * any other asset are valued from `spotCollateralParams`.
+ */
+const mergeSpotCollateralInputs = (
+  explicit: readonly SpotCollateralMarginInput[] | undefined,
+  fromBalances: readonly SpotCollateralMarginInput[]
+): SpotCollateralMarginInput[] => {
+  if (explicit === undefined) {
+    return [...fromBalances];
+  }
+  const listed = new Set(explicit.map((spot) => spot.assetIndex));
+  return [
+    ...explicit,
+    ...fromBalances.filter((spot) => !listed.has(spot.assetIndex)),
+  ];
 };
 
 const spotCollateralInputsFromBalances = (
@@ -653,6 +681,17 @@ export type MarginSimulationAction =
       quoteLots: string;
     }
   | {
+      /**
+       * Deposit (positive) or remove (negative) spot collateral, in the
+       * asset's native units (lamports for SOL), e.g. to preview funding an
+       * isolated subaccount with SOL or sweeping it back. A resulting negative
+       * balance is rejected.
+       */
+      type: "adjustSpotCollateral";
+      assetIndex: number;
+      amountDelta: string;
+    }
+  | {
       type: "settleFunding";
       symbol?: string;
     }
@@ -728,6 +767,13 @@ export type MarginSimulationActionReport =
       newQuoteLots: string;
     }
   | {
+      type: "adjustSpotCollateral";
+      assetIndex: number;
+      amountDelta: string;
+      previousBalance: string;
+      newBalance: string;
+    }
+  | {
       type: "settleFunding";
       symbol?: string;
       settledFundingQuoteLots: string;
@@ -767,6 +813,14 @@ export interface SimulateMarginInput {
   isolatedSymbol?: string;
   isolatedCollateralBalanceQuoteLots?: string;
   /**
+   * Isolated only: the subaccount's spot collateral balances by asset index,
+   * in native units, replacing those on `subaccount`. Without it an isolated
+   * subaccount (`subaccountIndex > 0`) keeps its own spot collateral, while
+   * cross inputs (`subaccountIndex` 0) projected into an isolated scope start
+   * with none.
+   */
+  isolatedSpotCollateralBalances?: Record<string, string>;
+  /**
    * Mark prices (in ticks) to use instead of the market-parameter marks for
    * the whole simulation, including the `before` margin. Use this to compute
    * against caller-supplied prices (e.g. API price overrides). To model a mark
@@ -804,6 +858,14 @@ export interface SimulateMarginScenariosInput {
   marginMode?: MarginSimulationMode;
   isolatedSymbol?: string;
   isolatedCollateralBalanceQuoteLots?: string;
+  /**
+   * Isolated only: the subaccount's spot collateral balances by asset index,
+   * in native units, replacing those on `subaccount`. Without it an isolated
+   * subaccount (`subaccountIndex > 0`) keeps its own spot collateral, while
+   * cross inputs (`subaccountIndex` 0) projected into an isolated scope start
+   * with none.
+   */
+  isolatedSpotCollateralBalances?: Record<string, string>;
   /** Mark prices (in ticks) to use instead of the market-parameter marks for
    * the whole batch, including the `before` and base margins. */
   markPriceOverrides?: { [symbol: string]: string };
@@ -925,7 +987,8 @@ export const simulateMarginFromInputs = (
       scenarioMarketsBySymbol,
       scope,
       action,
-      actionReports
+      actionReports,
+      spotValuationSources(input.subaccount, options)
     );
   }
 
@@ -975,6 +1038,7 @@ export const simulateMarginScenariosFromInputs = (
       isolatedSymbol: input.isolatedSymbol,
       isolatedCollateralBalanceQuoteLots:
         input.isolatedCollateralBalanceQuoteLots,
+      isolatedSpotCollateralBalances: input.isolatedSpotCollateralBalances,
     },
     marketsBySymbol
   );
@@ -990,6 +1054,7 @@ export const simulateMarginScenariosFromInputs = (
     options
   );
 
+  const spotValuation = spotValuationSources(input.subaccount, options);
   const baseActionReports: MarginSimulationActionReport[] = [];
   for (const action of baseActions) {
     applySimulationAction(
@@ -997,7 +1062,8 @@ export const simulateMarginScenariosFromInputs = (
       baseMarketsBySymbol,
       scope,
       action,
-      baseActionReports
+      baseActionReports,
+      spotValuation
     );
   }
   const base = computeSubaccountMarginFromInputs(
@@ -1017,7 +1083,8 @@ export const simulateMarginScenariosFromInputs = (
         scenarioMarketsBySymbol,
         scope,
         action,
-        actionReports
+        actionReports,
+        spotValuation
       );
     }
     const after = computeSubaccountMarginFromInputs(
@@ -1059,6 +1126,7 @@ interface SimulationScope {
   marginMode: MarginSimulationMode;
   isolatedSymbol?: string;
   isolatedCollateralBalanceQuoteLots?: string;
+  isolatedSpotCollateralBalances?: Record<string, string>;
 }
 
 const resolveSimulationScope = (
@@ -1098,6 +1166,7 @@ const resolveSimulationScope = (
     isolatedSymbol,
     isolatedCollateralBalanceQuoteLots:
       input.isolatedCollateralBalanceQuoteLots,
+    isolatedSpotCollateralBalances: input.isolatedSpotCollateralBalances,
   };
 };
 
@@ -1115,6 +1184,7 @@ const actionSymbols = (
   for (const action of actions) {
     switch (action.type) {
       case "adjustCollateral":
+      case "adjustSpotCollateral":
       case "cancelAllOrders":
       case "setCollateral":
       case "settleFunding":
@@ -1169,12 +1239,57 @@ const buildScopedSubaccountInput = (
       lockedDeposit: subaccount.lockedDeposit
         ? { ...subaccount.lockedDeposit }
         : undefined,
-      // Spot collateral only backs cross margin, so isolated scopes drop it.
       markets: [cloneMarketInput(currentMarket ?? { symbol })],
+      ...isolatedSpotCollateralInputs(subaccount, scope),
     };
   }
 
   return cloneSubaccountInput(subaccount);
+};
+
+/**
+ * Spot collateral backs an isolated subaccount's own position. Cross inputs
+ * (subaccount 0) projected into an isolated scope describe a new child, which
+ * holds only what the caller moves into it.
+ */
+const isolatedSpotCollateralInputs = (
+  subaccount: SubaccountMarginInputs,
+  scope: SimulationScope
+): Pick<
+  SubaccountMarginInputs,
+  "spotCollaterals" | "spotCollateralBalances" | "nativeSolCollateralLamports"
+> => {
+  const override = scope.isolatedSpotCollateralBalances;
+  if (override === undefined) {
+    if (subaccount.subaccountIndex === 0) {
+      return {};
+    }
+    const {
+      spotCollaterals,
+      spotCollateralBalances,
+      nativeSolCollateralLamports,
+    } = cloneSubaccountInput(subaccount);
+    return {
+      ...(spotCollaterals ? { spotCollaterals } : {}),
+      ...(spotCollateralBalances ? { spotCollateralBalances } : {}),
+      ...(nativeSolCollateralLamports === undefined
+        ? {}
+        : { nativeSolCollateralLamports }),
+    };
+  }
+  return {
+    // `spotCollaterals` carries valuation metadata; re-balance its assets and
+    // value any other override asset from `spotCollateralParams`.
+    ...(subaccount.spotCollaterals
+      ? {
+          spotCollaterals: subaccount.spotCollaterals.map((spot) => ({
+            ...spot,
+            balance: override[String(spot.assetIndex)] ?? "0",
+          })),
+        }
+      : {}),
+    spotCollateralBalances: { ...override },
+  };
 };
 
 const applySimulationAction = (
@@ -1182,7 +1297,8 @@ const applySimulationAction = (
   marketsBySymbol: NormalizedMarketParamsBySymbol,
   scope: SimulationScope,
   action: MarginSimulationAction,
-  actionReports: MarginSimulationActionReport[]
+  actionReports: MarginSimulationActionReport[],
+  spotValuation: SpotCollateralValuationSources
 ): void => {
   assertActionAllowedInScope(action, scope);
 
@@ -1211,6 +1327,11 @@ const applySimulationAction = (
       return;
     case "setCollateral":
       actionReports.push(applySetCollateralAction(subaccount, action));
+      return;
+    case "adjustSpotCollateral":
+      actionReports.push(
+        applyAdjustSpotCollateralAction(subaccount, action, spotValuation)
+      );
       return;
     case "settleFunding":
       actionReports.push(applySettleFundingAction(subaccount, scope, action));
@@ -1551,6 +1672,86 @@ const applySetCollateralAction = (
     type: "setCollateral",
     previousQuoteLots,
     newQuoteLots,
+  };
+};
+
+/**
+ * Where an `adjustSpotCollateral` action finds valuation metadata for an asset
+ * the projected subaccount does not list in `spotCollaterals`.
+ */
+interface SpotCollateralValuationSources {
+  params: readonly SpotCollateralParams[] | undefined;
+  /**
+   * The caller's original `spotCollaterals`, which an isolated projection of a
+   * cross subaccount does not carry over.
+   */
+  spotCollaterals: readonly SpotCollateralMarginInput[] | undefined;
+}
+
+const spotValuationSources = (
+  subaccount: SubaccountMarginInputs,
+  options: MarginCalculationOptions | undefined
+): SpotCollateralValuationSources => ({
+  params: options?.spotCollateralParams,
+  spotCollaterals: subaccount.spotCollaterals,
+});
+
+const applyAdjustSpotCollateralAction = (
+  subaccount: SubaccountMarginInputs,
+  action: Extract<MarginSimulationAction, { type: "adjustSpotCollateral" }>,
+  valuation: SpotCollateralValuationSources
+): Extract<MarginSimulationActionReport, { type: "adjustSpotCollateral" }> => {
+  const { assetIndex } = action;
+  const key = String(assetIndex);
+  const amountDelta = toBigInt(action.amountDelta);
+  let master = subaccount.spotCollaterals?.find(
+    (spot) => spot.assetIndex === assetIndex
+  );
+  const inParams =
+    valuation.params?.some((spot) => spot.assetIndex === assetIndex) ?? false;
+  const projected = valuation.spotCollaterals?.find(
+    (spot) => spot.assetIndex === assetIndex
+  );
+  if (!master && !inParams && !projected) {
+    throw new Error(
+      `Cannot adjust spot collateral asset ${assetIndex}: neither subaccount.spotCollaterals nor spotCollateralParams can value it`
+    );
+  }
+  const previousBalance = toBigInt(
+    master?.balance ?? spotCollateralBalancesFromInputs(subaccount)[key] ?? "0"
+  );
+  const newBalance = previousBalance + amountDelta;
+  if (newBalance < 0n) {
+    throw new Error(
+      `Spot collateral asset ${assetIndex} cannot go negative: balance ${previousBalance}, delta ${amountDelta}`
+    );
+  }
+
+  if (!master && !inParams && projected) {
+    master = { ...projected };
+    subaccount.spotCollaterals = [
+      ...(subaccount.spotCollaterals ?? []),
+      master,
+    ];
+  }
+  if (master) {
+    master.balance = newBalance.toString();
+  }
+  // Keep the balance map in step, including the native-SOL shorthand.
+  subaccount.spotCollateralBalances = {
+    ...spotCollateralBalancesFromInputs(subaccount),
+    [key]: newBalance.toString(),
+  };
+  if (assetIndex === NATIVE_SOL_ASSET_INDEX) {
+    delete subaccount.nativeSolCollateralLamports;
+  }
+
+  return {
+    type: "adjustSpotCollateral",
+    assetIndex,
+    amountDelta: amountDelta.toString(),
+    previousBalance: previousBalance.toString(),
+    newBalance: newBalance.toString(),
   };
 };
 

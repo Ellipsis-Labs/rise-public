@@ -352,7 +352,7 @@ const rawSpotIndexPrice = (
 const clampBigInt = (val: bigint, min: bigint, max: bigint): bigint =>
   val < min ? min : val > max ? max : val;
 
-const computeIndexPrice = (
+export const computeIndexPrice = (
   meta: PerpAssetMetadata,
   currentSlot: bigint
 ): { ticks: bigint; fresh: boolean } => {

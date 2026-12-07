@@ -18,8 +18,16 @@ Configure `flight` on `createPhoenixClient(...)`:
   `client.ixs.buildPlacePositionConditionalOrder(...)`,
   `client.ixs.buildPlaceAttachedConditionalOrder(...)`,
   `client.ixs.buildPlaceLimitOrderWithConditionals(...)`,
-  `client.ixs.placeLimitOrder(...)`, `client.ixs.placeMarketOrder(...)`, and
-  `client.ixs.placePositionConditionalOrder(...)`.
+  `client.ixs.placeLimitOrder(...)`, `client.ixs.placeMarketOrder(...)`,
+  `client.ixs.placePositionConditionalOrder(...)`,
+  `client.ixs.buildPlaceLimitOrderFlow(...)`,
+  `client.ixs.buildPlaceMarketOrderFlow(...)`,
+  `client.ixs.buildPlaceLimitOrderWithConditionalsFlow(...)`, and
+  `client.ixs.buildCloseAndSweepIsolatedSubaccount(...)`. These flows wrap
+  only their order placement (or reduce-only close); register, sync,
+  `ReallocTrader`, USDC and spot collateral funding, and sweeps stay native
+  Phoenix instructions. `client.ixs.buildPlaceMultiLimitOrderFlow(...)` stays
+  native because Flight does not proxy multi-limit orders.
 - Server-built order helpers inherit the same Flight builder defaults:
   `client.api.orders().placeIsolatedLimitOrder(...)`,
   `client.api.orders().placeIsolatedMarketOrder(...)`,
@@ -200,6 +208,61 @@ const ix = await client.ixs.buildPlaceMarketOrder({
 
 The client derives the builder fee-collector trader automatically from the
 configured `builderAuthority` and indexes.
+
+## Build A Funded Isolated Order Flow
+
+`client.ixs.buildPlaceLimitOrderFlow(...)`,
+`client.ixs.buildPlaceMarketOrderFlow(...)`, and
+`client.ixs.buildPlaceLimitOrderWithConditionalsFlow(...)` (a limit order with
+attached take-profit / stop-loss triggers) fund an isolated subaccount with
+USDC and spot collateral and place the order in one transaction. Without
+`subaccountIndex`, they also register and sync a new child when needed. With
+`flight` configured, only the order placement is a Flight proxy instruction;
+without it, the same call returns all-native Phoenix instructions.
+
+```ts
+import { MarginType, Side, ticks, baseLots } from "@ellipsis-labs/rise";
+
+const flow = await client.ixs.buildPlaceMarketOrderFlow({
+  authority: "Authority111111111111111111111111111111111",
+  symbol: "SOL-PERP",
+  side: Side.Bid,
+  numBaseLots: baseLots(500n),
+  // Required: client.ixs has no market data to derive a slippage limit.
+  priceInTicksLimit: ticks(136_000n),
+  marginType: MarginType.Isolated,
+  subaccountIndex: 3,
+  transferAmount: 50_000_000n,
+  spotCollateralTransfers: [{ asset: "SOL", amount: 1_000_000_000n }],
+  skipTransferToParent: true,
+});
+
+// flow.named.placeMarketOrder is the Flight proxy instruction.
+// flow.instructions is the whole transaction, in order.
+```
+
+With the conditionals flow, `named.placeLimitOrderWithConditionals` is the
+Flight proxy instruction:
+
+```ts
+import { buildTakeProfitStopLossTriggerOrders } from "@ellipsis-labs/rise";
+
+const withTpSl = await client.ixs.buildPlaceLimitOrderWithConditionalsFlow({
+  authority: "Authority111111111111111111111111111111111",
+  symbol: "SOL-PERP",
+  side: Side.Bid,
+  priceInTicks: ticks(135_000n),
+  numBaseLots: baseLots(500n),
+  marginType: MarginType.Isolated,
+  transferAmount: 50_000_000n,
+  skipTransferToParent: true,
+  ...buildTakeProfitStopLossTriggerOrders({
+    primarySide: Side.Bid,
+    takeProfitPrice: ticks(150_000n),
+    stopLossPrice: ticks(125_000n),
+  }),
+});
+```
 
 ## Use The Server-Built Order API With Flight Defaults
 

@@ -22,6 +22,7 @@ export const DISCRIMINANTS: DiscriminantMap = {
   UNCROSS_CRANK: sha2_const("global:uncross_crank"),
   DEPOSIT_FUNDS: sha2_const("global:deposit_funds"),
   WITHDRAW_FUNDS: sha2_const("global:withdraw_funds"),
+  WITHDRAW_FUNDS_WITH_FEE: sha2_const("global:withdraw_funds_with_fee"),
   REGISTER_TRADER: sha2_const("global:register_trader"),
   REALLOC_TRADER: sha2_const("global:realloc_trader"),
   DELEGATE_TRADER: sha2_const("global:delegate_trader"),

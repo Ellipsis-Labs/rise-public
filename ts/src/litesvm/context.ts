@@ -71,6 +71,7 @@ import {
   fundCollateralOp,
   getCollateralAssetOp,
   setCollateralPriceOp,
+  transferSpotCollateralOp,
   withdrawCollateralOp,
 } from "./collateralOps";
 import {
@@ -243,6 +244,7 @@ export class SdkLocalnetBuilder {
   private readonly splineLiquidityMap: Map<string, SplineLiquidity>;
   private readonly makerProfileMap: Map<string, MakerLiquidity>;
   private flightMaxFeeCapBpsValue: bigint;
+  private readonly collateralConfigs: CollateralConfig[];
 
   public constructor(programPaths: SdkLocalnetProgramPaths) {
     this.programPaths = programPaths;
@@ -252,6 +254,7 @@ export class SdkLocalnetBuilder {
     this.splineLiquidityMap = new Map();
     this.makerProfileMap = new Map();
     this.flightMaxFeeCapBpsValue = 100n;
+    this.collateralConfigs = [];
   }
 
   public exchangeConfig(config: AdminExchangeConfig): this {
@@ -287,6 +290,21 @@ export class SdkLocalnetBuilder {
     return this;
   }
 
+  /**
+   * Register an SPL spot collateral asset with a fresh local mint. A `cbBTC`
+   * entry replaces the default cbBTC asset.
+   */
+  public collateral(config: CollateralConfig): this {
+    this.collateralConfigs.push(config);
+    return this;
+  }
+
+  /** Register several SPL spot collateral assets, in order. */
+  public collaterals(configs: readonly CollateralConfig[]): this {
+    this.collateralConfigs.push(...configs);
+    return this;
+  }
+
   /** Load a consumer program into the same VM before initialization. */
   public extraProgram(program: SdkLocalnetProgram): this {
     this.extraPrograms.push(program);
@@ -315,6 +333,7 @@ export class SdkLocalnetBuilder {
         splineLiquidity: this.splineLiquidityMap,
         makerProfiles: this.makerProfileMap,
         flightMaxFeeCapBps: this.flightMaxFeeCapBpsValue,
+        collaterals: this.collateralConfigs,
       });
       return context;
     } catch (error) {
@@ -1094,6 +1113,19 @@ export class SdkLocalnetContext implements LocalnetContextInternals {
     amount: bigint
   ): Promise<SentTransaction> {
     return withdrawCollateralOp(this, actor, symbol, amount);
+  }
+
+  /**
+   * Move an SPL spot collateral balance between two subaccounts of one wallet,
+   * such as from a cross-margin parent to a child from `openFundedChild`.
+   */
+  public async transferSpotCollateral(
+    from: FixtureActor,
+    to: FixtureActor,
+    symbol: string,
+    amount: bigint
+  ): Promise<SentTransaction> {
+    return transferSpotCollateralOp(this, from, to, symbol, amount);
   }
 
   // ---- Liquidity helpers ----

@@ -187,6 +187,18 @@ Runnable reference scripts (full index in
     [--trader-authority <TRADER_AUTHORITY_PUBKEY>]
   ```
 
+- [examples/12-multicollateral-margin-live.ts](./examples/12-multicollateral-margin-live.ts):
+  live cross and isolated margin from four WebSocket streams
+- [examples/13-multicollateral-rpc-hybrid.ts](./examples/13-multicollateral-rpc-hybrid.ts):
+  live margin with the spot collateral registry read over RPC
+- [examples/14-deposit-and-sweep-collateral.ts](./examples/14-deposit-and-sweep-collateral.ts):
+  headroom-sized SOL/SPL deposit and excess sweep
+- [examples/15-isolated-subaccount-multicollateral.ts](./examples/15-isolated-subaccount-multicollateral.ts):
+  isolated subaccount funded with SOL/SPL, from order to withdrawal
+- [examples/16-swap-collateral.ts](./examples/16-swap-collateral.ts):
+  pre-flight margin check and validated collateral swap
+- [examples/17-collateral-history-v2.ts](./examples/17-collateral-history-v2.ts):
+  accepted collateral, paginated history, and lifetime totals
 - [examples/phoenix-client-example.ts](./examples/phoenix-client-example.ts):
   HTTP API walkthrough
 - [examples/phoenix-ws-example.ts](./examples/phoenix-ws-example.ts):
@@ -455,6 +467,182 @@ returns every registered collateral asset, including inactive ones:
 The `exchange` stream decodes the server's default `base64+zstd` snapshots
 transparently. Raw WebSocket clients must decode them or subscribe with
 `"encoding": "json"`.
+
+## Multicollateral
+
+Traders can post native SOL and SPL tokens as collateral alongside USDC, in
+cross subaccount `0` and in isolated subaccounts `1..=255`.
+
+### Live margin
+
+`connectMulticollateralMarginFeed` computes margin for every subaccount of one
+trader PDA from these sources:
+
+| Source                       | Provides                                                                                           | Required    |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- | ----------- |
+| `traderState` stream         | USDC and spot balances, effective per-trader caps, positions, and orders for every subaccount      | yes         |
+| `marketStatsV2` stream       | perp mark prices, and the oracle (index) prices that value perp-linked spot collateral such as SOL | yes         |
+| `spotCollateralStats` stream | live `currGlobalBalance` (exchange-wide deposit headroom) and standalone oracle prices             | recommended |
+| `exchange` stream            | spot collateral registry and risk config                                                           | optional    |
+
+`client.connectMulticollateralMarginFeed(...)` wires the client's streams,
+trader state API, and a params store built from its exchange metadata:
+
+```ts
+const client = createPhoenixClient({ ws: { connectMode: "eager" } });
+const feed = client.connectMulticollateralMarginFeed({
+  authority,
+  onError: (error) => console.error(error),
+});
+await feed.ready();
+feed.onUpdate(() => {
+  for (const { subaccountIndex, margin } of feed.getAllSubaccountMargins()) {
+    console.log(subaccountIndex, margin.effectiveCollateralQuoteLots);
+  }
+});
+```
+
+To supply your own streams or params store, for example the RPC hybrid below,
+call the standalone `connectMulticollateralMarginFeed({ ws, traderStateApi,
+paramsStore, authority })` with a `MarginMarketParamsStore`.
+
+`maxWithdrawableSpotCollateralFromMargin(margin, assetIndex, params, price)`
+returns the most of one spot asset that can leave a subaccount without
+breaching initial margin, taking the other collateral from a computed
+`SubaccountMarginResult`; `spotCollateralPrice(...)` builds `price`.
+
+The feed subscribes to `marketStatsV2` without a symbol filter, so every perp
+market and every perp-linked spot collateral price stays live.
+
+`MarginMarketParamsStore.update*` calls made before the first `refresh()`
+resolves are held and applied, in order, once markets load, so streams can be
+connected immediately.
+
+To read the registry over RPC instead of the `exchange` stream, decode the
+`GlobalConfiguration` and `PerpAssetMap` accounts and pass them to
+`spotCollateralParamsFromOnChain` (margin params) or
+`collateralAssetsFromOnChain` (for `paramsStore.updateSpotCollaterals`). The
+`traderState` and `marketStatsV2` streams are still required.
+`spotCollateralParamsFromExchangeSnapshot` does the same for an exchange
+snapshot.
+
+### Collateral flows
+
+Each flow returns the ordered `instructions` for one transaction and `named`
+handles. All are also available on `client.ixs`.
+
+| Flow                                       | `client.ixs` method                    | Instructions                                                                                                                                        |
+| ------------------------------------------ | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `buildNativeSolDepositFlow`                | `buildNativeSolDeposit`                | `ReallocTrader`, SOL transfer, `SyncNative`                                                                                                         |
+| `buildSpotDepositFlow`                     | `buildSpotDeposit`                     | `ReallocTrader`, custody ATA, SPL transfer, `SyncSpot`                                                                                              |
+| `buildWithdrawSpotCollateralFlow`          | `buildWithdrawSpotCollateral`          | optional destination ATA, `WithdrawNativeSol` / `WithdrawSpot` / `WithdrawSpotWithFee`                                                              |
+| `buildSweepExcessCollateralFlow`           | `buildSweepExcessCollateral`           | `SyncNative`/`SyncSpot`, then an `allExcess` withdrawal                                                                                             |
+| `buildTransferSpotCollateralFlow`          | `buildTransferSpotCollateral`          | cross → isolated: `ReallocTrader`, custody ATA, `TransferNativeSol`/`TransferSpot`; isolated → cross without `amount`: `Transfer*FromChildToParent` |
+| `buildCloseAndSweepIsolatedSubaccountFlow` | `buildCloseAndSweepIsolatedSubaccount` | reduce-only close, USDC sweep, spot sweeps                                                                                                          |
+
+`buildPlaceLimitOrderFlow`, `buildPlaceMarketOrderFlow`,
+`buildPlaceLimitOrderWithConditionalsFlow`, and
+`buildPlaceMultiLimitOrderFlow` accept `spotCollateralTransfers` to fund an
+isolated order with SOL or SPL in the same transaction, and sweep those assets
+back afterwards unless `skipTransferToParent` is set. Child → parent sweeps are
+silent no-ops while the subaccount has a position, orders, or splines. All
+three also take `syncParentToChild`, `permissionAddress` (for a
+`positionAuthority` funding the child), and `payer` (rent for `ReallocTrader`
+and custody ATAs). `spotCollateralFlowAssetsFromBalances` lists the assets a
+subaccount holds.
+
+An isolated order without `subaccountIndex` picks a child that already holds
+that market, then an empty existing child, then the first free index. When
+the child does not exist yet, it prepends `RegisterTrader` (rent paid and
+signed by `payer`) and `SyncParentToChild`. Funding (`transferAmount` or
+`spotCollateralTransfers`) is required in that case. With an explicit
+`subaccountIndex`, set `registerIfMissing: true` to get the same check;
+without it an explicit index adds no RPC reads. Both read accounts, so
+`client.ixs` needs an RPC URL (`rpcUrl` or `SOLANA_RPC_URL`) and throws
+without one. A standalone flow client without `accountExists` resolves an
+omitted index to an existing subaccount only.
+
+The order flows are on `client.ixs` too. `client.ixs.buildPlaceMarketOrderFlow`
+requires `priceInTicksLimit`, since `client.ixs` has no market data. One call
+funds an isolated subaccount and places the order:
+
+```ts
+const open = await client.ixs.buildPlaceLimitOrderFlow({
+  authority,
+  symbol: symbol("SOL"),
+  side: Side.Bid,
+  priceInTicks,
+  numBaseLots,
+  marginType: MarginType.Isolated,
+  // No subaccountIndex: registers and syncs a new child when needed.
+  spotCollateralTransfers: [{ asset: "SOL", amount: 2_000_000_000n }],
+  skipTransferToParent: true,
+});
+// Sign and send open.instructions as one transaction; open.subaccountIndex
+// is the child it used.
+```
+
+`client.ixs.buildPlaceLimitOrderWithConditionalsFlow` places the same kind of
+limit order with attached take-profit / stop-loss triggers and takes the same
+funding and sweep options. Build the triggers with
+`buildTakeProfitStopLossTriggerOrders`; reduce-only orders cannot carry them.
+
+```ts
+const triggers = buildTakeProfitStopLossTriggerOrders({
+  primarySide: Side.Bid,
+  takeProfitPrice,
+  stopLossPrice,
+});
+const openWithTpSl = await client.ixs.buildPlaceLimitOrderWithConditionalsFlow({
+  authority,
+  symbol: symbol("SOL"),
+  side: Side.Bid,
+  priceInTicks,
+  numBaseLots,
+  marginType: MarginType.Isolated,
+  transferAmount: 50_000_000n,
+  skipTransferToParent: true,
+  ...triggers,
+});
+```
+
+`buildCloseAndSweepIsolatedSubaccountFlow` takes `cancelAllSymbol` to cancel
+resting orders before the close, so the sweeps are not no-ops, and
+`syncParentToChild`. Spot sweeps are also no-ops while the child's USDC is
+negative; pass `coverQuoteDebtQuoteLots: quoteDebtToCoverQuoteLots(childInputs)`
+to move that debt from subaccount 0 to the child right before the spot sweeps.
+
+These flows work the same with or without `flight` configured on
+`createPhoenixClient(...)`. With `flight`, `client.ixs.buildPlaceLimitOrder`,
+`client.ixs.buildPlaceMarketOrder`, the order inside
+`client.ixs.buildPlaceLimitOrderFlow`, `client.ixs.buildPlaceMarketOrderFlow`,
+and `client.ixs.buildPlaceLimitOrderWithConditionalsFlow`,
+and the reduce-only close inside
+`client.ixs.buildCloseAndSweepIsolatedSubaccount` are Flight proxy
+instructions that pay the builder fee. Multi-limit ladders are not
+Flight-routable and stay native. Register, sync, `ReallocTrader`, collateral
+deposits, transfers, sweeps, and withdrawals are always native Phoenix
+instructions. Without `flight`, every instruction is native Phoenix and no
+builder fee is charged.
+See
+[examples/15-isolated-subaccount-multicollateral.ts](./examples/15-isolated-subaccount-multicollateral.ts).
+
+Size deposits with `spotCollateralHeadroom`: syncs clamp at the per-trader and
+global caps rather than failing, and anything left over stays uncounted until
+swept.
+
+### History
+
+`client.api.collateral().getAllUserCollateralHistoryV2(user, options)`,
+`getAllTraderCollateralHistoryV2(authority, options)`, and
+`getAllTraderPdaCollateralHistoryV2(traderPubkey, options)` page through
+collateral history V2 and can filter by `subaccountIndex`, `assetIndex`, and
+`category`. These helpers and the V1 `getAll*CollateralHistory` helpers wait
+100 ms plus up to 50 ms of random jitter between pages; set `pageDelayMs` and
+`pageJitterMs` to change that, and pass `signal` to cancel a scan.
+`client.api.traders().getTraderSubaccount(authority, pdaIndex,
+subaccountIndex)` returns one subaccount's trader view, or `null` when it does
+not exist.
 
 ## Flame Deposit Funding
 

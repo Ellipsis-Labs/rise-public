@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
+import type { CollateralAssetMetadata } from "@/api/collateral/types";
 import {
   buildSubaccountMarginInputsFromSnapshot,
   computeSubaccountProjectedLiquidationFromMargin,
   createMarginCalculator,
+  evaluateSubaccountSpotCollateral,
   type MarketParams,
+  maxWithdrawableSpotCollateralFromMargin,
+  type SpotCollateralParams,
   spotCollateralParamsFromAssets,
+  spotCollateralPrice,
 } from "@/margin";
 
 // SOL market: tickSize 10, baseLotDecimals 3, mark 5000 ticks. One base lot =
@@ -450,5 +455,629 @@ describe("margin spot collateral valuation", () => {
     });
     expect(unpriced.spotCollaterals?.[0]?.balance).toBe("2000000000");
     expect(unpriced.spotCollaterals?.[0]?.notionalQuoteLots).toBe("0");
+  });
+});
+
+describe("isolated margin simulation with spot collateral", () => {
+  const calculator = createMarginCalculator([solMarketParams]);
+  // Long 1 SOL (1000 base lots) at the 5000-tick mark, so uPnL is zero.
+  const solLong = {
+    symbol: "SOL",
+    position: {
+      basePositionLots: "1000",
+      virtualQuotePositionLots: "-50000000",
+      entryPriceTicks: "5000",
+      unsettledFundingQuoteLots: "0",
+      accumulatedFundingQuoteLots: "0",
+    },
+  };
+  const isolatedWithSol = {
+    subaccountIndex: 3,
+    collateralBalanceQuoteLots: "10000000",
+    markets: [solLong],
+    spotCollaterals: [solSpotInput],
+  };
+
+  it("keeps an isolated subaccount's own spot collateral in margin and liquidation prices", () => {
+    const result = calculator.simulateMargin({
+      subaccount: isolatedWithSol,
+      marginMode: "isolated",
+      isolatedSymbol: "SOL",
+      actions: [],
+    });
+    // 10_000_000 USDC + 2 SOL discounted to 9200 bps of 100_000_000.
+    expect(result.after.margin.spotCollateralDiscountedQuoteLots).toBe(
+      "92000000"
+    );
+    expect(result.after.margin.effectiveCollateralQuoteLots).toBe("102000000");
+    // Without the SOL collateral this position liquidates at 4020 ticks.
+    const liquidationTicks = BigInt(
+      result.liquidationPrices.positions[0]?.liquidationPriceTicks ?? "4020"
+    );
+    expect(liquidationTicks).toBeLessThan(4020n);
+  });
+
+  it("starts a child projected from cross inputs with only the spot collateral moved into it", () => {
+    const fromCross = { ...isolatedWithSol, subaccountIndex: 0 };
+    const empty = calculator.simulateMargin({
+      subaccount: fromCross,
+      marginMode: "isolated",
+      isolatedSymbol: "SOL",
+      actions: [],
+    });
+    expect(empty.after.margin.effectiveCollateralQuoteLots).toBe("10000000");
+
+    const funded = calculator.simulateMargin({
+      subaccount: fromCross,
+      marginMode: "isolated",
+      isolatedSymbol: "SOL",
+      isolatedSpotCollateralBalances: { "4294901760": "1000000000" },
+      actions: [],
+    });
+    // 1 SOL: 50_000_000 notional at 9500 - 1500 * 1/10 = 9350 bps.
+    expect(funded.after.margin.spotCollateralDiscountedQuoteLots).toBe(
+      "46750000"
+    );
+    expect(funded.after.margin.effectiveCollateralQuoteLots).toBe("56750000");
+  });
+
+  it("adjusts spot collateral balances and rejects a negative result", () => {
+    const deposit = calculator.simulateMargin({
+      subaccount: isolatedWithSol,
+      marginMode: "isolated",
+      isolatedSymbol: "SOL",
+      actions: [
+        {
+          type: "adjustSpotCollateral",
+          assetIndex: 4294901760,
+          amountDelta: "1000000000",
+        },
+      ],
+    });
+    expect(deposit.actionReports).toEqual([
+      {
+        type: "adjustSpotCollateral",
+        assetIndex: 4294901760,
+        amountDelta: "1000000000",
+        previousBalance: "2000000000",
+        newBalance: "3000000000",
+      },
+    ]);
+    // 3 SOL: 150_000_000 notional at 9500 - 1500 * 3/10 = 9050 bps.
+    expect(deposit.after.margin.spotCollateralDiscountedQuoteLots).toBe(
+      "135750000"
+    );
+    expect(deposit.delta.effectiveCollateralQuoteLots).toBe("43750000");
+    // The caller's inputs are untouched.
+    expect(isolatedWithSol.spotCollaterals[0]?.balance).toBe("2000000000");
+
+    const sweep = calculator.simulateMargin({
+      subaccount: { ...isolatedWithSol, subaccountIndex: 0 },
+      marginMode: "cross",
+      actions: [
+        {
+          type: "adjustSpotCollateral",
+          assetIndex: 4294901760,
+          amountDelta: "-2000000000",
+        },
+      ],
+    });
+    expect(sweep.after.margin.effectiveCollateralQuoteLots).toBe("10000000");
+
+    expect(() =>
+      calculator.simulateMargin({
+        subaccount: isolatedWithSol,
+        marginMode: "isolated",
+        isolatedSymbol: "SOL",
+        actions: [
+          {
+            type: "adjustSpotCollateral",
+            assetIndex: 4294901760,
+            amountDelta: "-2000000001",
+          },
+        ],
+      })
+    ).toThrow("cannot go negative");
+  });
+
+  // An oracle-priced asset on the same curve as SOL: 1 JitoSOL = 50_000_000
+  // notional, 9350 bps retained at 1/10 of the cap = 46_750_000 discounted.
+  const jitoSolAssetIndex = 0xfffe0001;
+  const calculatorWithJitoSol = createMarginCalculator(
+    [solMarketParams],
+    [
+      {
+        assetIndex: jitoSolAssetIndex,
+        symbol: "JitoSOL",
+        oraclePrice: { ticks: 5000n, tickSize: 10n, baseLotDecimals: 3 },
+        decimals: 9,
+        maxPerTraderBalance: 10_000_000_000n,
+        maxGlobalBalance: 10_000_000_000n,
+        currGlobalBalance: 0n,
+        minMarginDiscountBps: 500,
+        maxMarginDiscountBps: 2000,
+      },
+    ]
+  );
+  const addJitoSol = {
+    type: "adjustSpotCollateral",
+    assetIndex: jitoSolAssetIndex,
+    amountDelta: "1000000000",
+  } as const;
+
+  it("values a moved-in asset that subaccount.spotCollaterals does not list from spotCollateralParams", () => {
+    for (const spotCollaterals of [[], [solSpotInput]]) {
+      const result = calculatorWithJitoSol.simulateMargin({
+        subaccount: { ...isolatedWithSol, subaccountIndex: 0, spotCollaterals },
+        marginMode: "isolated",
+        isolatedSymbol: "SOL",
+        isolatedSpotCollateralBalances: {
+          [String(jitoSolAssetIndex)]: "1000000000",
+        },
+        actions: [],
+      });
+      expect(result.after.margin.spotCollateralDiscountedQuoteLots).toBe(
+        "46750000"
+      );
+    }
+  });
+
+  it("adds an asset the subaccount does not hold yet, valued from params or the projected cross inputs", () => {
+    // 2 SOL (92_000_000) stays; 1 JitoSOL is valued from spotCollateralParams.
+    const fromParams = calculatorWithJitoSol.simulateMargin({
+      subaccount: isolatedWithSol,
+      marginMode: "isolated",
+      isolatedSymbol: "SOL",
+      actions: [addJitoSol],
+    });
+    expect(fromParams.after.margin.spotCollateralDiscountedQuoteLots).toBe(
+      "138750000"
+    );
+
+    // A child projected from cross inputs drops the cross SOL balance but
+    // still values SOL moved into it with the cross entry's metadata.
+    const fromCross = calculator.simulateMargin({
+      subaccount: { ...isolatedWithSol, subaccountIndex: 0 },
+      marginMode: "isolated",
+      isolatedSymbol: "SOL",
+      actions: [
+        {
+          type: "adjustSpotCollateral",
+          assetIndex: 4294901760,
+          amountDelta: "1000000000",
+        },
+      ],
+    });
+    expect(fromCross.after.margin.spotCollateralDiscountedQuoteLots).toBe(
+      "46750000"
+    );
+  });
+
+  it("refuses to add an asset nothing can value instead of valuing it at zero", () => {
+    expect(() =>
+      calculator.simulateMargin({
+        subaccount: {
+          subaccountIndex: 3,
+          collateralBalanceQuoteLots: "10000000",
+          markets: [solLong],
+        },
+        marginMode: "isolated",
+        isolatedSymbol: "SOL",
+        actions: [addJitoSol],
+      })
+    ).toThrow("can value it");
+  });
+
+  it("adjusts native SOL held through the lamports shorthand", () => {
+    const calculatorWithSpot = createMarginCalculator(
+      [{ ...solMarketParams, indexPriceTicks: "5000" }],
+      [
+        {
+          assetIndex: 4294901760,
+          symbol: "SOL",
+          perpSymbol: "SOL",
+          decimals: 9,
+          maxPerTraderBalance: 10_000_000_000n,
+          maxGlobalBalance: 10_000_000_000n,
+          currGlobalBalance: 0n,
+          minMarginDiscountBps: 500,
+          maxMarginDiscountBps: 2000,
+        },
+      ]
+    );
+    const result = calculatorWithSpot.simulateMargin({
+      subaccount: {
+        subaccountIndex: 2,
+        collateralBalanceQuoteLots: "0",
+        markets: [solLong],
+        nativeSolCollateralLamports: "2000000000",
+      },
+      marginMode: "isolated",
+      isolatedSymbol: "SOL",
+      actions: [
+        {
+          type: "adjustSpotCollateral",
+          assetIndex: 4294901760,
+          amountDelta: "1000000000",
+        },
+      ],
+    });
+    expect(result.before.margin.spotCollateralDiscountedQuoteLots).toBe(
+      "92000000"
+    );
+    expect(result.after.margin.spotCollateralDiscountedQuoteLots).toBe(
+      "135750000"
+    );
+  });
+});
+
+describe("maxWithdrawableSpotCollateralFromMargin", () => {
+  // Flat 10% discount: 1 SOL is 50_000_000 notional, 45_000_000 discounted.
+  const flatSol = {
+    ...solSpotInput,
+    minMarginDiscountBps: 1000,
+    maxMarginDiscountBps: 1000,
+  };
+  const params: SpotCollateralParams = {
+    assetIndex: flatSol.assetIndex,
+    symbol: "SOL",
+    perpSymbol: "SOL",
+    decimals: 9,
+    maxPerTraderBalance: 1_000_000_000_000n,
+    maxGlobalBalance: 10_000_000_000n,
+    currGlobalBalance: 0n,
+    minMarginDiscountBps: 1000,
+    maxMarginDiscountBps: 1000,
+  };
+  const price = spotCollateralPrice(params, 5000n, 10n, 3);
+  // Long 10 SOL from $45, marked at $50: 50_000_000 uPnL against
+  // 50_000_000 initial margin, counted in full for trading but at 10% for
+  // withdrawals.
+  const calculator = createMarginCalculator([
+    {
+      ...solMarketParams,
+      leverageTiers: [
+        {
+          upperBoundSize: "100000",
+          maxLeverage: "10",
+          limitOrderRiskFactorBps: "0",
+        },
+      ],
+      upnlRiskFactor: "10000",
+      upnlRiskFactorForWithdrawals: "1000",
+    },
+  ]);
+  const margin = calculator.computeSubaccountMarginFromInputs({
+    subaccountIndex: 0,
+    collateralBalanceQuoteLots: "0",
+    markets: [
+      {
+        symbol: "SOL",
+        position: {
+          basePositionLots: "10000",
+          virtualQuotePositionLots: "-450000000",
+          entryPriceTicks: "4500",
+          unsettledFundingQuoteLots: "0",
+          accumulatedFundingQuoteLots: "0",
+        },
+      },
+    ],
+    spotCollaterals: [flatSol],
+  });
+
+  it("checks the withdrawal against withdrawal uPnL, not trading uPnL", () => {
+    expect(margin.margin.initialMarginQuoteLots).toBe("50000000");
+    expect(margin.margin.discountedUnrealizedPnlQuoteLots).toBe("50000000");
+    // Trading uPnL alone would free the whole 2 SOL; the 5_000_000 withdrawal
+    // uPnL needs 1 SOL (45_000_000) retained.
+    expect(
+      maxWithdrawableSpotCollateralFromMargin(
+        margin,
+        params.assetIndex,
+        params,
+        price
+      )
+    ).toBe(1_000_000_000n);
+  });
+
+  it("charges a withdrawal fee against the collateral that backs the margin", () => {
+    // A 9_000_000 fee raises the retained discounted value to 54_000_000:
+    // 1.2 SOL stays, 0.8 SOL is free.
+    expect(
+      maxWithdrawableSpotCollateralFromMargin(
+        margin,
+        params.assetIndex,
+        params,
+        price,
+        { withdrawalFeeQuoteLots: 9_000_000n }
+      )
+    ).toBe(800_000_000n);
+    expect(() =>
+      maxWithdrawableSpotCollateralFromMargin(
+        margin,
+        params.assetIndex,
+        params,
+        price,
+        { withdrawalFeeQuoteLots: -1n }
+      )
+    ).toThrow(RangeError);
+  });
+
+  it("returns zero for an asset the subaccount does not hold", () => {
+    expect(
+      maxWithdrawableSpotCollateralFromMargin(
+        margin,
+        params.assetIndex + 1,
+        { ...params, assetIndex: params.assetIndex + 1 },
+        price
+      )
+    ).toBe(0n);
+  });
+});
+
+describe("evaluateSubaccountSpotCollateral", () => {
+  const NATIVE_SOL = 0xffff0000;
+  const solParams: SpotCollateralParams = {
+    assetIndex: NATIVE_SOL,
+    symbol: "SOL",
+    perpSymbol: "SOL",
+    decimals: 9,
+    maxPerTraderBalance: 100_000_000_000n,
+    maxGlobalBalance: 10_000_000_000n,
+    currGlobalBalance: 0n,
+    minMarginDiscountBps: 500,
+    maxMarginDiscountBps: 2000,
+  };
+  // $2 per whole token: one base lot is one token (10^6 atoms).
+  const oracleParams: SpotCollateralParams = {
+    assetIndex: 5,
+    symbol: "ORA",
+    oraclePrice: { ticks: 2_000_000n, tickSize: 1n, baseLotDecimals: 0 },
+    decimals: 6,
+    maxPerTraderBalance: 1_000_000_000_000n,
+    maxGlobalBalance: 1_000_000_000_000n,
+    currGlobalBalance: 0n,
+    minMarginDiscountBps: 1000,
+    maxMarginDiscountBps: 1000,
+  };
+  const unpricedOracleParams: SpotCollateralParams = {
+    ...oracleParams,
+    assetIndex: 6,
+    symbol: "NOP",
+    oraclePrice: { ticks: 0n, tickSize: 1n, baseLotDecimals: 0 },
+  };
+  const registryAsset = (
+    assetIndex: number,
+    symbol: string,
+    spot: { isActive: boolean; oracle: boolean }
+  ): CollateralAssetMetadata => ({
+    assetIndex,
+    symbol,
+    decimals: 6,
+    spot: {
+      isActive: spot.isActive,
+      maxPerTraderBalance: 1n,
+      maxGlobalBalance: 1n,
+      currGlobalBalance: 0n,
+      minMarginDiscountBps: 0,
+      maxMarginDiscountBps: 0,
+      maxLiquidationDiscountBps: 0,
+      minLiquidationSlippageBps: 0,
+      maxLiquidationSize: 0n,
+      ...(spot.oracle
+        ? {
+            oraclePrice: {
+              ticks: 1n,
+              tickSize: 1n,
+              baseLotDecimals: 0,
+              staleThresholdSlots: 0n,
+            },
+          }
+        : { perpAssetIndex: 1 }),
+    },
+  });
+  const spotCollaterals = [solParams, oracleParams, unpricedOracleParams];
+  const subaccount = {
+    spotCollateralBalances: {
+      [String(NATIVE_SOL)]: "2000000000", // 2 SOL
+      "5": "3000000", // 3 ORA
+      "6": "4000000",
+      "7": "1",
+      "8": "2",
+      "99": "3",
+      "100": "0",
+    },
+  };
+  const solWithIndex = { ...solMarketParams, indexPriceTicks: "5000" };
+
+  it("values eligible assets and reports every other held asset with its reason", () => {
+    const valuation = evaluateSubaccountSpotCollateral({
+      subaccount,
+      spotCollaterals,
+      paramsBySymbol: { SOL: solWithIndex },
+      registry: {
+        assets: [
+          registryAsset(7, "OFF", { isActive: false, oracle: false }),
+          registryAsset(8, "DIS", { isActive: true, oracle: true }),
+        ],
+      },
+      disabledOracleAssetIndices: new Set([8]),
+    });
+
+    const unvalued = {
+      priceUsd: null,
+      notionalQuoteLots: null,
+      retainedBps: null,
+      discountedQuoteLots: null,
+    };
+    expect(valuation.assets).toEqual([
+      {
+        assetIndex: 5,
+        symbol: "ORA",
+        decimals: 6,
+        balanceAtoms: 3_000_000n,
+        status: "eligible",
+        priceSource: "standalone_oracle",
+        priceUsd: 2,
+        notionalQuoteLots: 6_000_000n,
+        retainedBps: 9000,
+        discountedQuoteLots: 5_400_000n,
+      },
+      {
+        assetIndex: 6,
+        symbol: "NOP",
+        decimals: 6,
+        balanceAtoms: 4_000_000n,
+        status: "missing_price",
+        priceSource: "standalone_oracle",
+        ...unvalued,
+      },
+      {
+        assetIndex: 7,
+        symbol: "OFF",
+        decimals: 6,
+        balanceAtoms: 1n,
+        status: "inactive",
+        priceSource: "perp_market",
+        ...unvalued,
+      },
+      {
+        assetIndex: 8,
+        symbol: "DIS",
+        decimals: 6,
+        balanceAtoms: 2n,
+        status: "oracle_disabled",
+        priceSource: "standalone_oracle",
+        ...unvalued,
+      },
+      {
+        assetIndex: 99,
+        symbol: null,
+        decimals: null,
+        balanceAtoms: 3n,
+        status: "missing_registry",
+        priceSource: null,
+        ...unvalued,
+      },
+      {
+        // 2 SOL at $50: retention 9500 - 1500 * 2/10 = 9200 bps.
+        assetIndex: NATIVE_SOL,
+        symbol: "SOL",
+        decimals: 9,
+        balanceAtoms: 2_000_000_000n,
+        status: "eligible",
+        priceSource: "perp_market",
+        priceUsd: 50,
+        notionalQuoteLots: 100_000_000n,
+        retainedBps: 9200,
+        discountedQuoteLots: 92_000_000n,
+      },
+    ]);
+    expect(valuation.hasUnvaluedAssets).toBe(true);
+    expect(valuation.totalNotionalQuoteLots).toBe(106_000_000n);
+    expect(valuation.totalDiscountedQuoteLots).toBe(97_400_000n);
+
+    // The margin calculator counts the same eligible value.
+    const margin = createMarginCalculator(
+      [solWithIndex],
+      spotCollaterals
+    ).computeSubaccountMarginFromInputs({
+      subaccountIndex: 0,
+      collateralBalanceQuoteLots: "0",
+      markets: [],
+      ...subaccount,
+    });
+    expect(margin.margin.spotCollateralDiscountedQuoteLots).toBe("97400000");
+  });
+
+  it("reports a perp-priced asset without an index price, and unknown holdings without a registry", () => {
+    const valuation = evaluateSubaccountSpotCollateral({
+      subaccount: {
+        nativeSolCollateralLamports: "1000000000",
+        spotCollateralBalances: { "7": "1" },
+      },
+      spotCollaterals,
+      paramsBySymbol: { SOL: solMarketParams },
+    });
+    expect(
+      valuation.assets.map(({ assetIndex, status }) => ({
+        assetIndex,
+        status,
+      }))
+    ).toEqual([
+      { assetIndex: 7, status: "missing_registry" },
+      { assetIndex: NATIVE_SOL, status: "missing_price" },
+    ]);
+    expect(valuation.hasUnvaluedAssets).toBe(true);
+    expect(valuation.totalDiscountedQuoteLots).toBe(0n);
+  });
+
+  it("prices a token whose base lot holds 100 tokens (negative baseLotDecimals)", () => {
+    // One base lot is 10^(6 - -2) atoms = 100 tokens at 200_000_000 quote
+    // lots ($200), so $2 per token.
+    const lotParams: SpotCollateralParams = {
+      ...oracleParams,
+      oraclePrice: {
+        ticks: 200_000_000n,
+        tickSize: 1n,
+        baseLotDecimals: -2,
+      },
+    };
+    const balances = { spotCollateralBalances: { "5": "300000000" } }; // 300
+    const valuation = evaluateSubaccountSpotCollateral({
+      subaccount: balances,
+      spotCollaterals: [lotParams],
+      paramsBySymbol: {},
+    });
+    expect(valuation.assets).toEqual([
+      {
+        assetIndex: 5,
+        symbol: "ORA",
+        decimals: 6,
+        balanceAtoms: 300_000_000n,
+        status: "eligible",
+        priceSource: "standalone_oracle",
+        priceUsd: 2,
+        notionalQuoteLots: 600_000_000n,
+        retainedBps: 9000,
+        discountedQuoteLots: 540_000_000n,
+      },
+    ]);
+    expect(valuation.totalNotionalQuoteLots).toBe(600_000_000n);
+    expect(valuation.totalDiscountedQuoteLots).toBe(540_000_000n);
+  });
+
+  it("prices an asset without perpSymbol from the market named by its symbol, as margin does", () => {
+    const { perpSymbol: _perpSymbol, ...bySymbol } = solParams;
+    const valuation = evaluateSubaccountSpotCollateral({
+      subaccount: { nativeSolCollateralLamports: "2000000000" },
+      spotCollaterals: [bySymbol],
+      paramsBySymbol: { SOL: solWithIndex },
+    });
+    // 2 SOL at $50: retention 9500 - 1500 * 2/10 = 9200 bps.
+    expect(valuation.assets).toEqual([
+      {
+        assetIndex: NATIVE_SOL,
+        symbol: "SOL",
+        decimals: 9,
+        balanceAtoms: 2_000_000_000n,
+        status: "eligible",
+        priceSource: "perp_market",
+        priceUsd: 50,
+        notionalQuoteLots: 100_000_000n,
+        retainedBps: 9200,
+        discountedQuoteLots: 92_000_000n,
+      },
+    ]);
+    const margin = createMarginCalculator(
+      [solWithIndex],
+      [bySymbol]
+    ).computeSubaccountMarginFromInputs({
+      subaccountIndex: 0,
+      collateralBalanceQuoteLots: "0",
+      markets: [],
+      nativeSolCollateralLamports: "2000000000",
+    });
+    expect(margin.margin.spotCollateralDiscountedQuoteLots).toBe("92000000");
   });
 });

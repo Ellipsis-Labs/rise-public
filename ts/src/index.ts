@@ -104,6 +104,7 @@ export {
   type ClientCancelOrdersByIdInput,
   type ClientCancelStopLossInput,
   type ClientCancelUpToInput,
+  type ClientCloseAndSweepIsolatedSubaccountInput,
   type ClientUncrossCrankInput,
   type ClientCreateConditionalOrdersAccountInput,
   type ClientCreateEscrowRequestInput,
@@ -121,6 +122,7 @@ export {
   type ClientWithdrawToTargetLeverageInput,
   type DepositIxsResult,
   type PhoenixIxClient,
+  type PhoenixIxSpotCollateralFlows,
   type ResolvedAcceptEscrowRequestIxInput,
   type ResolvedCancelStopLossIxInput,
   type ResolvedCreateEscrowRequestIxInput,
@@ -166,6 +168,10 @@ export * from "./auth";
 export * as flight from "./flight";
 export * from "./exchange-cache";
 export * from "./margin";
+export {
+  estimateOrderComputeUnitLimit,
+  type EstimateOrderComputeUnitLimitParams,
+} from "./computeUnits";
 export * from "./hawkeye";
 
 export type { HttpTransport, RequestOptions, QueryParams } from "./http";
@@ -321,4 +327,6 @@ export {
   CollateralSwapPlanError,
   type CollateralSwapPlanRequest,
   type CollateralSwapPlan,
+  type AttestedCollateralSwapPlan,
+  type AttestedCollateralSwapPlanRequest,
 } from "./api/collateral/swapPlan";

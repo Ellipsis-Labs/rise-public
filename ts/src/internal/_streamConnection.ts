@@ -27,3 +27,23 @@ export const streamConnectionKey = (
   streamEpoch: number,
   update: unknown
 ): string => `${streamEpoch}:${streamConnectionOf(update) ?? 0}`;
+
+/**
+ * The connection a stream's transport is on right now, including one whose
+ * frames have not been consumed yet. A consumer that sees the transport drop
+ * reads this to reject frames the dropped socket already queued.
+ */
+const liveConnectionBySource = new WeakMap<object, () => number>();
+
+export const trackLiveStreamConnection = <S extends object>(
+  source: S,
+  current: () => number
+): S => {
+  liveConnectionBySource.set(source, current);
+  return source;
+};
+
+export const liveStreamConnectionOf = (source: unknown): number | undefined =>
+  typeof source === "object" && source !== null
+    ? liveConnectionBySource.get(source)?.()
+    : undefined;

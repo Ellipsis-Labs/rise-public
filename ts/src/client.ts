@@ -72,6 +72,11 @@ import { createPhoenixRpcClient, type PhoenixRpcClient } from "./rpc";
 import { resolvePhoenixRpcUrl } from "./rpcUrl";
 import type { PhoenixProgramAddress } from "./primitives";
 import type { PhoenixFlightClientConfig } from "./flight/client";
+import {
+  connectMulticollateralMarginFeed,
+  type MulticollateralMarginFeed,
+  type PhoenixClientMulticollateralMarginFeedOptions,
+} from "./margin/liveMarginFeed";
 
 const DEFAULT_TIMEOUT = 30_000;
 const DEFAULT_CLIENT_WS_IDLE_CLOSE_MS = 30_000;
@@ -720,6 +725,14 @@ export interface PhoenixClient {
   rpc: PhoenixRpcClient;
   marketData(): PhoenixMarketData;
   orderbooks(): PhoenixOrderbookManager;
+  /**
+   * Live cross and isolated margin for one trader PDA over this client's
+   * streams; see `connectMulticollateralMarginFeed`. Throws when the client
+   * was created with `ws: false`. Close the feed before `dispose()`.
+   */
+  connectMulticollateralMarginFeed(
+    options: PhoenixClientMulticollateralMarginFeedOptions
+  ): MulticollateralMarginFeed;
   dispose(): void;
 }
 
@@ -873,7 +886,7 @@ export const createPhoenixClient = (
     return orderbooksSingleton;
   };
 
-  return {
+  const client: PhoenixClient = {
     api: api,
     pda: api.pda,
     auth: auth,
@@ -885,6 +898,8 @@ export const createPhoenixClient = (
     orderPackets,
     ixs,
     rpc,
+    connectMulticollateralMarginFeed: (options) =>
+      connectMulticollateralMarginFeed({ ...options, client }),
     dispose: () => {
       marketDataSingleton?.close();
       orderbooksSingleton?.close();
@@ -893,4 +908,5 @@ export const createPhoenixClient = (
       api.dispose();
     },
   };
+  return client;
 };

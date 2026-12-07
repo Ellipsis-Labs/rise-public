@@ -116,7 +116,8 @@ export type CollateralErrorCode =
   | "fixture"
   | "instruction"
   | "account"
-  | "transaction";
+  | "transaction"
+  | "fetch";
 
 export class CollateralError extends Error {
   public readonly code: CollateralErrorCode;
