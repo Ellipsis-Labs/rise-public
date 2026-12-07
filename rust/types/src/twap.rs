@@ -11,6 +11,9 @@ pub struct TwapSnapshot {
     pub accounts: Vec<TwapAccountSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminal_events: Vec<TwapTerminalEvent>,
+    /// Live WebSocket completions, emitted after the final child executes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_events: Vec<TwapCompletionEvent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +24,20 @@ pub struct TwapTerminalEvent {
     pub twap_account: String,
     pub order_sequence_number: u64,
     pub error_code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TwapCompletionEvent {
+    pub event_id: String,
+    pub twap_account: String,
+    pub order_sequence_number: u64,
+    /// Cumulative filled base lots as a decimal string.
+    pub base_lots_filled: String,
+    /// Quote paid on buys or received on sells, including the effect of taker
+    /// fees.
+    pub quote_cash_flow_lots: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +77,13 @@ pub struct TwapOrderSnapshot {
     pub quote_lots_filled: u64,
     /// Cumulative base lots filled across executed child orders.
     pub base_lots_filled: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_submitted: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_unix_timestamp: Option<i64>,
+    /// Exact decimal representation of lastValidSlot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_valid_slot_exact: Option<String>,
     pub due_slot: u64,
     pub last_executed_slot: u64,
     pub last_valid_slot: u64,

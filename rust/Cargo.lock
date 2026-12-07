@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2946,7 +2946,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-accounts"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "borsh",
  "bs58",
@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-api"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-cli"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-core"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "base64 0.22.1",
  "borsh",
@@ -3063,7 +3063,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-events"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "borsh",
  "five8",
@@ -3076,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-ix"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -3094,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-litesvm-test"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "base64 0.22.1",
  "borsh",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-math"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -3141,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-types"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "chrono",
  "phoenix-rise-math",
