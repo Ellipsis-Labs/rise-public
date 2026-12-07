@@ -474,6 +474,16 @@
     {
       "program": "phoenix-eternal",
       "enumName": "PhoenixInstruction",
+      "instructionName": "UpdatePerpRiskFactors",
+      "snakeCaseName": "update_perp_risk_factors",
+      "preimage": "global:update_perp_risk_factors",
+      "tag": "2673046150769144328",
+      "discriminatorHex": "08f2d1cc4f911825",
+      "discriminatorBase64": "CPLRzE+RGCU="
+    },
+    {
+      "program": "phoenix-eternal",
+      "enumName": "PhoenixInstruction",
       "instructionName": "UpdatePerpOpenInterestCap",
       "snakeCaseName": "update_perp_open_interest_cap",
       "preimage": "global:update_perp_open_interest_cap",

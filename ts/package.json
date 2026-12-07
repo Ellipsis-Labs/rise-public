@@ -1,6 +1,6 @@
 {
   "name": "@ellipsis-labs/rise",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "packageManager": "bun@1.4.4",
   "repository": {
     "type": "git",
@@ -32,6 +32,10 @@
       "react-native": "./dist/native/index.js",
       "default": "./dist/index.js"
     },
+    "./litesvm": {
+      "types": "./dist/litesvm/index.d.ts",
+      "default": "./dist/litesvm/index.js"
+    },
     "./test-fixtures/default-localnet.json": "./test-fixtures/default-localnet.json",
     "./test-fixtures/sdk-account-fixtures.json": "./test-fixtures/sdk-account-fixtures.json",
     "./test-fixtures/sdk-instruction-fixtures.json": "./test-fixtures/sdk-instruction-fixtures.json",
@@ -41,7 +45,7 @@
     "audit": "bun audit --ignore GHSA-fc5q-39xc-vjpf",
     "build": "bun --bun run tsdown",
     "check": "bun run type-check",
-    "circular-check": "bun --bun run madge --circular src/index.ts",
+    "circular-check": "bun --bun run madge --circular src/index.ts && bun --bun run madge --circular src/litesvm/index.ts",
     "dev": "bun --bun run tsdown --watch",
     "fmt": "bun --bun run prettier --write .",
     "fmt:check": "bun --bun run prettier --check .",
@@ -69,6 +73,14 @@
     "xstate": "^5.28.0",
     "zod": "4.6.7",
     "zustand": "^5.0.12"
+  },
+  "peerDependencies": {
+    "litesvm": "^1.4.0"
+  },
+  "peerDependenciesMeta": {
+    "litesvm": {
+      "optional": true
+    }
   },
   "overrides": {
     "@humanfs/node": ">=0.16.8",

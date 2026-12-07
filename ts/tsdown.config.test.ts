@@ -59,6 +59,10 @@ describe("built platform entries", () => {
       "react-native",
       "default",
     ]);
+    expect(metadata.exports["./litesvm"]).toEqual({
+      types: "./dist/litesvm/index.d.ts",
+      default: "./dist/litesvm/index.js",
+    });
     expect(metadata.main).toBe("./dist/index.js");
     expect(metadata.module).toBe("./dist/index.js");
     expect(metadata.types).toBe("./dist/index.d.ts");
@@ -117,8 +121,35 @@ describe("built platform entries", () => {
     expect(defaultCode).toContain(
       "await import(nodeFsPromisesModuleSpecifier())"
     );
-    expect(nativeCode).not.toMatch(/node:|fs\/promises|nodeFsPromises/);
+    expect(nativeCode).not.toMatch(/node:|fs\/promises|nodeFsPromises|litesvm/);
     expect(nativeCode).toContain("service_account_credential_file_unavailable");
+
+    const litesvmEntry = await import("./dist/litesvm/index.js");
+    expect(typeof litesvmEntry.SdkLocalnetContext).toBe("function");
+    expect(typeof litesvmEntry.SdkLocalnetBuilder).toBe("function");
+    expect(typeof litesvmEntry.findSdkLocalnetProgramPaths).toBe("function");
+    const defaultRootEntry = await import("./dist/index.js");
+    const market = defaultRootEntry
+      .createMarketConfigBuilder()
+      .symbol("SOL")
+      .build();
+    await expect(
+      new litesvmEntry.SdkLocalnetBuilder({
+        phoenixEternal: "missing-phoenix.so",
+        ember: "missing-ember.so",
+      })
+        .marketWithPrice(market, {
+          value: litesvmEntry.TICKS_UPPER_BOUND + 1n,
+          expo: 3,
+        })
+        .build()
+    ).rejects.toBeInstanceOf(litesvmEntry.SdkLocalnetBuildError);
+    const litesvmTypes = await readFile(
+      new URL("./dist/litesvm/index.d.ts", import.meta.url),
+      "utf8"
+    );
+    expect(litesvmTypes).toContain("SdkLocalnetContext");
+    expect(litesvmTypes).toContain("SdkLocalnetBuilder");
   });
 
   it("rejects native file credentials without falling back to split env credentials", async () => {
