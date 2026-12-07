@@ -466,7 +466,9 @@ describe("cloneMainnetSpotCollaterals", () => {
 
   it("keeps the RPC URL and its API key out of every rendering of a fetch error", async () => {
     const secret = "secret-token-123";
-    const rpcUrl = `https://rpc.example.invalid/?api-key=<redacted>
+    const endpoint = new URL("https://rpc.example.invalid/");
+    endpoint.searchParams.set("api-key", secret);
+    const rpcUrl = endpoint.toString();
     const failures: [FetchLike, RegExp][] = [
       [async () => jsonResponse({}, 429), /HTTP 429/],
       // undici's TypeError carries the request URL in its cause.
