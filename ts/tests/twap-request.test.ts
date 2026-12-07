@@ -33,6 +33,7 @@ describe("TWAP HTTP request", () => {
     const payload: PlaceTwapOrderRequest = {
       ...request,
       nDustOrders: 2,
+      positionAuthority: "11111111111111111111111111111113",
       marginType: "isolated",
       isolatedTWAPOrderParams: {
         childOrderCollateralQuoteLotsToTransfer: 10,

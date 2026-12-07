@@ -269,6 +269,7 @@ export const IsolatedTwapOrderParamsSchema: z.ZodType<IsolatedTwapOrderParams> =
 /** Request payload for POST /v1/ix/place-twap-order. */
 export interface PlaceTwapOrderRequest {
   authority: string;
+  positionAuthority?: string | null;
   symbol: string;
   side: string;
   traderPdaIndex?: number | null;
@@ -296,6 +297,7 @@ export interface PlaceTwapOrderRequest {
 export const PlaceTwapOrderRequestSchema: z.ZodType<PlaceTwapOrderRequest> =
   z.object({
     authority: z.string(),
+    positionAuthority: z.string().nullable().optional(),
     symbol: z.string(),
     side: z.string(),
     traderPdaIndex: z.number().int().min(0).max(255).nullable().optional(),

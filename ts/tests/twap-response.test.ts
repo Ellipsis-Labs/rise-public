@@ -87,6 +87,22 @@ describe("TWAP HTTP response", () => {
     expect(TwapSnapshotSchema.parse(payload)).toEqual(payload);
   });
 
+  it("preserves exact final fill totals in live completion events", () => {
+    const payload = {
+      ...snapshot,
+      completedEvents: [
+        {
+          eventId: "twap:77:10:2:3",
+          twapAccount: snapshot.accounts[0].twapAccount,
+          orderSequenceNumber: 77,
+          baseLotsFilled: "403",
+          quoteCashFlowLots: "9007199254740993",
+        },
+      ],
+    };
+    expect(TwapSnapshotSchema.parse(payload)).toEqual(payload);
+  });
+
   it("does not expose retired active-status fields", () => {
     const payload = {
       ...snapshot,
