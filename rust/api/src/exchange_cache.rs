@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use parking_lot::RwLock;
-use phoenix_rise_types::exchange::SpotOraclePriceView;
+use parking_lot::{Mutex, RwLock};
+use phoenix_rise_types::exchange::{ExchangeRiskFactors, SpotOraclePriceView};
 use phoenix_rise_types::prelude::{
     CollateralAssetMetadata, ExchangeDeltaMessage, ExchangeDeltaOp, ExchangeMarketParameterUpdate,
     ExchangeMarketSnapshot, ExchangeSnapshotMessage, ExchangeSnapshotView, ExchangeStateSnapshot,
-    MarketPublicMetadata, MarketStatus, SpotCollateralStatsUpdate,
+    JsSafeU64, MarketPublicMetadata, MarketStatus, SpotCollateralStatsUpdate,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -102,6 +102,21 @@ pub struct PhoenixExchangeCacheStore {
     markets_by_pubkey: HashMap<String, usize>,
     spot_collaterals_by_asset_index: HashMap<i64, usize>,
     spot_oracle_prices_by_asset_index: HashMap<i64, SpotOraclePriceView>,
+    /// `(slot, slot_index)` the cached spot collateral registry is current
+    /// as of: the last snapshot or `SpotCollateralsUpdated` delta. Unrelated
+    /// deltas do not advance it.
+    spot_collaterals_position: (u64, u32),
+    /// Latest `spotCollateralStats` global balances per asset, re-applied
+    /// over registry data older than
+    /// [`Self::last_spot_collateral_stats_position`].
+    spot_collateral_balances_by_asset_index: HashMap<i64, SpotCollateralBalances>,
+    last_spot_collateral_stats_position: Option<(u64, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SpotCollateralBalances {
+    curr_global_balance: JsSafeU64,
+    max_global_balance: JsSafeU64,
 }
 
 impl PhoenixExchangeCacheStore {
@@ -161,13 +176,66 @@ impl PhoenixExchangeCacheStore {
         changed
     }
 
+    /// Apply a `spotCollateralStats` batch: patch `curr_global_balance`,
+    /// `max_global_balance` and standalone oracle prices on the cached spot
+    /// collaterals. Returns the number of assets whose cached state changed.
+    ///
+    /// Balances from a batch older than the cached spot collateral registry,
+    /// or not newer than the last applied batch, are ignored; oracle prices
+    /// are ordered by their own update slot. Applied balances are kept and
+    /// re-applied over later snapshots that are older than this batch.
     pub fn apply_spot_collateral_stats(&mut self, update: &SpotCollateralStatsUpdate) -> usize {
-        self.apply_spot_oracle_prices(update.assets.iter().filter_map(|asset| {
-            asset
-                .oracle_price
-                .clone()
-                .map(|price| (i64::from(asset.asset_index), price))
-        }))
+        let position = (update.slot, update.slot_index);
+        let balances_are_current = position >= self.spot_collaterals_position
+            && self
+                .last_spot_collateral_stats_position
+                .is_none_or(|previous| position > previous);
+        let mut changed = std::collections::HashSet::new();
+        if balances_are_current {
+            self.last_spot_collateral_stats_position = Some(position);
+            for stats in &update.assets {
+                self.spot_collateral_balances_by_asset_index.insert(
+                    stats.asset_index,
+                    SpotCollateralBalances {
+                        curr_global_balance: stats.curr_global_balance,
+                        max_global_balance: stats.max_global_balance,
+                    },
+                );
+            }
+            for stats in &update.assets {
+                let Some(spot) = self
+                    .spot_collaterals_by_asset_index
+                    .get(&stats.asset_index)
+                    .and_then(|index| self.snapshot.spot_collaterals.get_mut(*index))
+                    .and_then(|asset| asset.spot.as_mut())
+                else {
+                    continue;
+                };
+                if spot.curr_global_balance != stats.curr_global_balance
+                    || spot.max_global_balance != stats.max_global_balance
+                {
+                    spot.curr_global_balance = stats.curr_global_balance;
+                    spot.max_global_balance = stats.max_global_balance;
+                    changed.insert(stats.asset_index);
+                }
+            }
+        }
+        let prices = update
+            .assets
+            .iter()
+            .filter_map(|asset| {
+                asset
+                    .oracle_price
+                    .clone()
+                    .map(|price| (asset.asset_index, price))
+            })
+            .collect::<Vec<_>>();
+        for (asset_index, price) in prices {
+            if self.apply_spot_oracle_prices([(asset_index, price)]) > 0 {
+                changed.insert(asset_index);
+            }
+        }
+        changed.len()
     }
 
     pub fn market(&self, symbol: &str) -> Option<&ExchangeMarketSnapshot> {
@@ -216,7 +284,8 @@ impl PhoenixExchangeCacheStore {
         snapshot: ExchangeSnapshotView,
         source: ExchangeCacheSnapshotSource,
     ) -> Vec<ExchangeCacheEvent> {
-        self.replace_snapshot(snapshot);
+        let spot_collaterals_position = (snapshot.slot, snapshot.slot_index);
+        self.replace_snapshot(snapshot, spot_collaterals_position);
         vec![ExchangeCacheEvent::SnapshotApplied {
             source,
             slot: self.snapshot.slot,
@@ -256,6 +325,7 @@ impl PhoenixExchangeCacheStore {
         }
 
         let mut next_snapshot = self.snapshot.clone();
+        let mut spot_collaterals_position = self.spot_collaterals_position;
         let mut events = Vec::with_capacity(delta.ops.len() + 1);
         next_snapshot.version = delta.version;
         next_snapshot.sequence_number = Some(delta.sequence_number);
@@ -295,6 +365,7 @@ impl PhoenixExchangeCacheStore {
                 }
                 ExchangeDeltaOp::SpotCollateralsUpdated { assets } => {
                     next_snapshot.spot_collaterals = assets.clone();
+                    spot_collaterals_position = (delta.slot, delta.slot_index);
                     events.push(ExchangeCacheEvent::ExchangeUpdated {
                         change: ExchangeCacheExchangeChangeKind::SpotCollaterals,
                         slot: delta.slot,
@@ -385,7 +456,7 @@ impl PhoenixExchangeCacheStore {
             }
         }
 
-        self.replace_snapshot(next_snapshot);
+        self.replace_snapshot(next_snapshot, spot_collaterals_position);
         events.insert(
             0,
             ExchangeCacheEvent::SnapshotApplied {
@@ -400,6 +471,7 @@ impl PhoenixExchangeCacheStore {
 
     fn from_snapshot(mut snapshot: ExchangeSnapshotView) -> Self {
         sort_markets(&mut snapshot.markets);
+        let spot_collaterals_position = (snapshot.slot, snapshot.slot_index);
 
         let mut markets_by_symbol = HashMap::with_capacity(snapshot.markets.len());
         let mut markets_by_asset_id = HashMap::with_capacity(snapshot.markets.len());
@@ -428,10 +500,36 @@ impl PhoenixExchangeCacheStore {
             markets_by_pubkey,
             spot_collaterals_by_asset_index,
             spot_oracle_prices_by_asset_index,
+            spot_collaterals_position,
+            spot_collateral_balances_by_asset_index: HashMap::new(),
+            last_spot_collateral_stats_position: None,
         }
     }
 
-    fn replace_snapshot(&mut self, mut snapshot: ExchangeSnapshotView) {
+    /// Replace the cached snapshot, whose spot collateral registry is current
+    /// as of `spot_collaterals_position`. Fresher cached oracle prices and
+    /// `spotCollateralStats` balances are carried over so an older registry
+    /// cannot rewind them.
+    fn replace_snapshot(
+        &mut self,
+        mut snapshot: ExchangeSnapshotView,
+        spot_collaterals_position: (u64, u32),
+    ) {
+        let balances_are_newer = self
+            .last_spot_collateral_stats_position
+            .is_some_and(|stats| stats >= spot_collaterals_position);
+        if balances_are_newer {
+            for asset in &mut snapshot.spot_collaterals {
+                if let (Some(balances), Some(spot)) = (
+                    self.spot_collateral_balances_by_asset_index
+                        .get(&asset.asset_index),
+                    asset.spot.as_mut(),
+                ) {
+                    spot.curr_global_balance = balances.curr_global_balance;
+                    spot.max_global_balance = balances.max_global_balance;
+                }
+            }
+        }
         for asset in &mut snapshot.spot_collaterals {
             let Some(current) = self
                 .spot_oracle_prices_by_asset_index
@@ -450,7 +548,12 @@ impl PhoenixExchangeCacheStore {
                 spot.oracle_price = Some(current.clone());
             }
         }
+        let last_spot_collateral_stats_position = self.last_spot_collateral_stats_position;
+        let balances = std::mem::take(&mut self.spot_collateral_balances_by_asset_index);
         *self = Self::from_snapshot(snapshot);
+        self.spot_collaterals_position = spot_collaterals_position;
+        self.spot_collateral_balances_by_asset_index = balances;
+        self.last_spot_collateral_stats_position = last_spot_collateral_stats_position;
     }
 }
 
@@ -487,6 +590,10 @@ pub struct SharedExchangeCacheStore {
 #[derive(Debug)]
 struct SharedExchangeCacheStoreInner {
     store: RwLock<Option<PhoenixExchangeCacheStore>>,
+    /// Latest `spotCollateralStats` update received before the first
+    /// snapshot, replayed once the store is populated. Locked only while
+    /// `store` is write-locked.
+    pending_spot_collateral_stats: Mutex<Option<SpotCollateralStatsUpdate>>,
     /// Latched to `true` once the first snapshot has been applied.
     populated_tx: watch::Sender<bool>,
 }
@@ -510,6 +617,7 @@ impl SharedExchangeCacheStore {
         Self {
             inner: Arc::new(SharedExchangeCacheStoreInner {
                 store: RwLock::new(None),
+                pending_spot_collateral_stats: Mutex::new(None),
                 populated_tx: watch::channel(false).0,
             }),
         }
@@ -519,6 +627,7 @@ impl SharedExchangeCacheStore {
         Self {
             inner: Arc::new(SharedExchangeCacheStoreInner {
                 store: RwLock::new(Some(store)),
+                pending_spot_collateral_stats: Mutex::new(None),
                 populated_tx: watch::channel(true).0,
             }),
         }
@@ -611,12 +720,24 @@ impl SharedExchangeCacheStore {
             .unwrap_or(0)
     }
 
+    /// Apply a `spotCollateralStats` update. Before the first snapshot the
+    /// latest update is buffered, replayed when the snapshot arrives, and
+    /// this returns zero.
     pub fn apply_spot_collateral_stats(&self, update: &SpotCollateralStatsUpdate) -> usize {
         let mut guard = self.inner.store.write();
-        guard
-            .as_mut()
-            .map(|store| store.apply_spot_collateral_stats(update))
-            .unwrap_or(0)
+        match guard.as_mut() {
+            Some(store) => store.apply_spot_collateral_stats(update),
+            None => {
+                let mut pending = self.inner.pending_spot_collateral_stats.lock();
+                let is_newer = pending.as_ref().is_none_or(|buffered| {
+                    (update.slot, update.slot_index) > (buffered.slot, buffered.slot_index)
+                });
+                if is_newer {
+                    *pending = Some(update.clone());
+                }
+                0
+            }
+        }
     }
 
     /// The current Phoenix root authority, or `None` when the store has not
@@ -638,7 +759,10 @@ impl SharedExchangeCacheStore {
             match guard.as_mut() {
                 Some(store) => store.apply_snapshot(snapshot, source),
                 None => {
-                    let store = PhoenixExchangeCacheStore::new(snapshot);
+                    let mut store = PhoenixExchangeCacheStore::new(snapshot);
+                    if let Some(update) = self.inner.pending_spot_collateral_stats.lock().take() {
+                        store.apply_spot_collateral_stats(&update);
+                    }
                     let events = vec![ExchangeCacheEvent::SnapshotApplied {
                         source,
                         slot: store.snapshot().slot,
@@ -715,14 +839,7 @@ fn apply_market_parameter_update(
             market.max_liquidation_size_base_lots = *new_base_lots;
         }
         ExchangeMarketParameterUpdate::RiskFactorsUpdated { new_bps, .. } => {
-            let [maintenance, backstop, high_risk] = *new_bps;
-            let risk_factors = &mut market.risk_factors;
-            risk_factors.maintenance = basis_points_to_percent(maintenance);
-            risk_factors.maintenance_bps = Some(maintenance);
-            risk_factors.backstop = basis_points_to_percent(backstop);
-            risk_factors.backstop_bps = Some(backstop);
-            risk_factors.high_risk = basis_points_to_percent(high_risk);
-            risk_factors.high_risk_bps = Some(high_risk);
+            apply_risk_tier_bps(&mut market.risk_factors, *new_bps);
         }
         ExchangeMarketParameterUpdate::UpnlRiskFactorUpdated { new, new_bps, .. } => {
             market.risk_factors.upnl = *new;
@@ -752,7 +869,7 @@ fn apply_market_parameter_update(
     }
 }
 
-fn percent_to_basis_points(value: f64) -> Option<u16> {
+pub(crate) fn percent_to_basis_points(value: f64) -> Option<u16> {
     if !value.is_finite() || value < 0.0 {
         return None;
     }
@@ -765,6 +882,18 @@ fn percent_to_basis_points(value: f64) -> Option<u16> {
 
 fn basis_points_to_percent(bps: u16) -> f64 {
     f64::from(bps) / 100.0
+}
+
+/// Apply `[maintenance, backstop, high_risk]` risk tier thresholds in basis
+/// points.
+pub(crate) fn apply_risk_tier_bps(risk_factors: &mut ExchangeRiskFactors, new_bps: [u16; 3]) {
+    let [maintenance, backstop, high_risk] = new_bps;
+    risk_factors.maintenance = basis_points_to_percent(maintenance);
+    risk_factors.maintenance_bps = Some(maintenance);
+    risk_factors.backstop = basis_points_to_percent(backstop);
+    risk_factors.backstop_bps = Some(backstop);
+    risk_factors.high_risk = basis_points_to_percent(high_risk);
+    risk_factors.high_risk_bps = Some(high_risk);
 }
 
 fn market_change_kind(
@@ -1556,5 +1685,123 @@ pub(super) mod tests {
         }
         cache.apply_snapshot(older_snapshot, ExchangeCacheSnapshotSource::Http);
         assert_eq!(cache.spot_oracle_price(0xffff_0000), Some(&slot_14));
+    }
+
+    fn sol_stats(slot: u64, slot_index: u32, curr: u64, max: u64) -> SpotCollateralStatsUpdate {
+        SpotCollateralStatsUpdate {
+            slot,
+            slot_index,
+            assets: vec![phoenix_rise_types::prelude::SpotCollateralStatsData {
+                asset_index: 0xffff_0000,
+                symbol: "SOL".to_string(),
+                decimals: 9,
+                perp_asset_index: Some(1),
+                max_global_balance: max.into(),
+                curr_global_balance: curr.into(),
+                remaining_global_balance: max.saturating_sub(curr).into(),
+                oracle_price: None,
+            }],
+            events: None,
+        }
+    }
+
+    fn sol_balances(cache: &PhoenixExchangeCacheStore) -> (u64, u64) {
+        let spot = cache
+            .spot_collateral_by_asset_index(0xffff_0000)
+            .and_then(|asset| asset.spot.as_ref())
+            .expect("SOL spot collateral config");
+        (
+            spot.curr_global_balance.into_inner(),
+            spot.max_global_balance.into_inner(),
+        )
+    }
+
+    /// Live headroom and the linear discount curve read these balances, so a
+    /// stats batch that only patched oracle prices left them at the
+    /// snapshot's values.
+    #[test]
+    fn spot_collateral_stats_patch_global_balances_in_order() {
+        let mut cache = PhoenixExchangeCacheStore::new(build_snapshot(10, 0));
+        assert_eq!(sol_balances(&cache), (500_000_000, 10_000_000_000));
+
+        assert_eq!(
+            cache.apply_spot_collateral_stats(&sol_stats(12, 0, 2_000_000_000, 12_000_000_000)),
+            1
+        );
+        assert_eq!(sol_balances(&cache), (2_000_000_000, 12_000_000_000));
+        assert_eq!(
+            cache.snapshot().spot_collaterals[0]
+                .spot
+                .as_ref()
+                .unwrap()
+                .curr_global_balance
+                .into_inner(),
+            2_000_000_000
+        );
+
+        // An out-of-order batch and one older than the snapshot are ignored.
+        assert_eq!(
+            cache.apply_spot_collateral_stats(&sol_stats(11, 5, 1, 1)),
+            0
+        );
+        assert_eq!(cache.apply_spot_collateral_stats(&sol_stats(9, 0, 1, 1)), 0);
+        assert_eq!(sol_balances(&cache), (2_000_000_000, 12_000_000_000));
+    }
+
+    /// A snapshot older than the last stats batch (an HTTP refetch racing the
+    /// websocket) used to rewind live balances to the snapshot's values.
+    #[test]
+    fn older_snapshot_does_not_rewind_spot_collateral_stats_balances() {
+        let mut cache = PhoenixExchangeCacheStore::new(build_snapshot(10, 0));
+        cache.apply_spot_collateral_stats(&sol_stats(20, 0, 2_000_000_000, 12_000_000_000));
+
+        cache.apply_snapshot(build_snapshot(15, 0), ExchangeCacheSnapshotSource::Http);
+        assert_eq!(sol_balances(&cache), (2_000_000_000, 12_000_000_000));
+
+        // A snapshot newer than the batch is authoritative.
+        cache.apply_snapshot(build_snapshot(25, 0), ExchangeCacheSnapshotSource::Http);
+        assert_eq!(sol_balances(&cache), (500_000_000, 10_000_000_000));
+    }
+
+    /// An unrelated delta advances the snapshot slot but not the spot
+    /// collateral registry, so a stats batch between the two slots is still
+    /// newer than the registry and must apply.
+    #[test]
+    fn unrelated_delta_does_not_block_spot_collateral_stats_balances() {
+        let mut cache = PhoenixExchangeCacheStore::new(build_snapshot(2, 1));
+        cache.apply_snapshot_message(&build_snapshot_message(10));
+        // Open-interest delta at slot (3, 2).
+        cache
+            .apply_delta(&build_open_interest_cap_delta(11, 8_000))
+            .expect("delta applies");
+
+        assert_eq!(
+            cache.apply_spot_collateral_stats(&sol_stats(2, 5, 2_000_000_000, 12_000_000_000)),
+            1
+        );
+        assert_eq!(sol_balances(&cache), (2_000_000_000, 12_000_000_000));
+
+        // A registry delta at (3, 2) supersedes the batch at (2, 5).
+        cache
+            .apply_delta(&build_spot_collaterals_delta(12, 700_000_000))
+            .expect("delta applies");
+        assert_eq!(sol_balances(&cache).0, 700_000_000);
+    }
+
+    /// A stats update that arrives before the first snapshot used to be
+    /// dropped, leaving the snapshot's balances until the next batch.
+    #[test]
+    fn empty_shared_store_replays_buffered_spot_collateral_stats() {
+        let shared = SharedExchangeCacheStore::new_empty();
+        assert_eq!(
+            shared.apply_spot_collateral_stats(&sol_stats(12, 0, 2_000_000_000, 12_000_000_000)),
+            0
+        );
+        // An older buffered update does not replace a newer one.
+        shared.apply_spot_collateral_stats(&sol_stats(11, 0, 1, 1));
+
+        shared.apply_snapshot(build_snapshot(10, 0), ExchangeCacheSnapshotSource::Http);
+        let balances = shared.with_store(sol_balances).expect("store is populated");
+        assert_eq!(balances, (2_000_000_000, 12_000_000_000));
     }
 }

@@ -90,21 +90,23 @@ pub use http_client::{
     PhoenixHttpClient, PhoenixHttpClientBuilder, RateLimitCooldownConfig, RateLimitRetryConfig,
 };
 pub use http_error::PhoenixHttpError;
-pub use metadata::PhoenixMetadata;
+pub use metadata::{PhoenixMetadata, SpotCollateralSource, SpotCollateralSources};
 pub use phoenix_rise_types::exchange::{ExchangeKeysView, ExchangeMarketConfig, ExchangeView};
 pub use routes::{
     ActivateReferralTxRequest, ActivateReferralTxResponse, ApiAccountMeta, ApiInstructionResponse,
     BuildRegisterIxsRequest, BuildRegisterIxsResponse, CandlesClient, CollateralClient,
-    ExchangeClient, FundingClient, InviteClient, MarketsClient, OrdersClient, PositionsClient,
-    ReferralActivationPermissionResponse, ReferralActivationTraderStatus,
-    ReferralActivationTraderStatusError, SendRegisterIxsRequest, SendRegisterIxsResponse,
-    TradersClient, TradesClient, fetch_referral_activation_trader_status,
+    CollateralHistoryPaginationOptions, ExchangeClient, FundingClient, InviteClient, MarketsClient,
+    OrdersClient, PositionsClient, ReferralActivationPermissionResponse,
+    ReferralActivationTraderStatus, ReferralActivationTraderStatusError, SendRegisterIxsRequest,
+    SendRegisterIxsResponse, TradersClient, TradesClient, fetch_referral_activation_trader_status,
     has_referral_activation_capabilities, referral_activation_trader_status,
 };
 #[cfg(feature = "ws")]
 pub use subscription_key::SubscriptionKey;
 pub use trader_key::{CROSS_MARGIN_SUBACCOUNT_IDX, ETERNAL_PROGRAM_ID, TraderKey};
-pub use trader_state::{LimitOrder, LockedDepositState, Position, Spline, SubaccountState, Trader};
+pub use trader_state::{
+    LimitOrder, LockedDepositState, Position, Spline, SpotCollateral, SubaccountState, Trader,
+};
 #[cfg(feature = "ws")]
 pub use ws_client::{
     ExchangeCachePump, PhoenixWSClient, PhoenixWsClientBuilder, SubscriptionHandle,

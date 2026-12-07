@@ -1,12 +1,13 @@
 //! Unified Phoenix client managing WebSocket subscriptions, reconnection,
 //! and receiver-based events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{BoxStream, StreamExt};
 use parking_lot::Mutex;
+use phoenix_rise_math::TraderPortfolioMargin;
 use phoenix_rise_types::market_state::Market;
 use phoenix_rise_types::ws::ServerMessage;
 use solana_pubkey::Pubkey;
@@ -26,6 +27,7 @@ use crate::metadata::PhoenixMetadata;
 use crate::subscription_key::SubscriptionKey;
 use crate::trader_key::TraderKey;
 use crate::trader_state::Trader;
+use crate::types::prelude::TraderStatePayload;
 use crate::ws_client::{PhoenixWSClient, SubscriptionHandle, WsConnectionStatus};
 use crate::ws_error::PhoenixWsError;
 
@@ -232,7 +234,7 @@ impl PhoenixClient {
                     if !Self::wait_with_command_processing(
                         Duration::from_millis(backoff_ms),
                         &mut cmd_rx,
-                        &runtime_state,
+                        &mut runtime_state,
                         &mut logical_subscriptions,
                         &mut subscribers_by_key,
                         &mut dependency_refcounts,
@@ -263,6 +265,11 @@ impl PhoenixClient {
             let mut ws_handles: HashMap<SubscriptionKey, SubscriptionHandle> = HashMap::new();
             let mut ws_streams: StreamMap<SubscriptionKey, BoxStream<'static, ServerMessage>> =
                 StreamMap::new();
+            // Each connection's trader subscriptions start from a fresh
+            // snapshot; until it arrives the previous connection's balances
+            // are stale.
+            runtime_state.traders.clear();
+            runtime_state.metadata.reset_observed_funding();
 
             for key in dependency_refcounts.keys() {
                 if let Err(e) =
@@ -302,7 +309,7 @@ impl PhoenixClient {
                                 if !Self::wait_with_command_processing(
                                     Duration::from_millis(backoff_ms),
                                     &mut cmd_rx,
-                                    &runtime_state,
+                                    &mut runtime_state,
                                     &mut logical_subscriptions,
                                     &mut subscribers_by_key,
                                     &mut dependency_refcounts,
@@ -326,7 +333,7 @@ impl PhoenixClient {
                     cmd = cmd_rx.recv() => {
                         if !Self::handle_command_connected(
                             cmd,
-                            &runtime_state,
+                            &mut runtime_state,
                             &ws_client,
                             &mut ws_handles,
                             &mut ws_streams,
@@ -353,6 +360,7 @@ impl PhoenixClient {
                             if !stale.is_empty() {
                                 let deactivated = Self::remove_subscriptions(
                                     &stale,
+                                    &mut runtime_state,
                                     &mut logical_subscriptions,
                                     &mut subscribers_by_key,
                                     &mut dependency_refcounts,
@@ -390,7 +398,7 @@ impl PhoenixClient {
     async fn wait_with_command_processing(
         delay: Duration,
         cmd_rx: &mut mpsc::UnboundedReceiver<ClientCommand>,
-        runtime_state: &RuntimeState,
+        runtime_state: &mut RuntimeState,
         logical_subscriptions: &mut HashMap<ClientSubscriptionId, LogicalSubscription>,
         subscribers_by_key: &mut HashMap<SubscriptionKey, HashSet<ClientSubscriptionId>>,
         dependency_refcounts: &mut HashMap<SubscriptionKey, usize>,
@@ -422,7 +430,7 @@ impl PhoenixClient {
 
     fn handle_command_offline(
         cmd: Option<ClientCommand>,
-        runtime_state: &RuntimeState,
+        runtime_state: &mut RuntimeState,
         logical_subscriptions: &mut HashMap<ClientSubscriptionId, LogicalSubscription>,
         subscribers_by_key: &mut HashMap<SubscriptionKey, HashSet<ClientSubscriptionId>>,
         dependency_refcounts: &mut HashMap<SubscriptionKey, usize>,
@@ -448,6 +456,7 @@ impl PhoenixClient {
             Some(ClientCommand::Unsubscribe { subscription_id }) => {
                 let _ = Self::remove_subscription(
                     subscription_id,
+                    runtime_state,
                     logical_subscriptions,
                     subscribers_by_key,
                     dependency_refcounts,
@@ -460,7 +469,7 @@ impl PhoenixClient {
 
     fn handle_command_connected(
         cmd: Option<ClientCommand>,
-        runtime_state: &RuntimeState,
+        runtime_state: &mut RuntimeState,
         ws_client: &PhoenixWSClient,
         ws_handles: &mut HashMap<SubscriptionKey, SubscriptionHandle>,
         ws_streams: &mut StreamMap<SubscriptionKey, BoxStream<'static, ServerMessage>>,
@@ -501,6 +510,7 @@ impl PhoenixClient {
             Some(ClientCommand::Unsubscribe { subscription_id }) => {
                 let deactivated = Self::remove_subscription(
                     subscription_id,
+                    runtime_state,
                     logical_subscriptions,
                     subscribers_by_key,
                     dependency_refcounts,
@@ -566,6 +576,7 @@ impl PhoenixClient {
 
     fn remove_subscriptions(
         subscription_ids: &[ClientSubscriptionId],
+        runtime_state: &mut RuntimeState,
         logical_subscriptions: &mut HashMap<ClientSubscriptionId, LogicalSubscription>,
         subscribers_by_key: &mut HashMap<SubscriptionKey, HashSet<ClientSubscriptionId>>,
         dependency_refcounts: &mut HashMap<SubscriptionKey, usize>,
@@ -574,6 +585,7 @@ impl PhoenixClient {
         for subscription_id in subscription_ids {
             for key in Self::remove_subscription(
                 *subscription_id,
+                runtime_state,
                 logical_subscriptions,
                 subscribers_by_key,
                 dependency_refcounts,
@@ -586,6 +598,7 @@ impl PhoenixClient {
 
     fn remove_subscription(
         subscription_id: ClientSubscriptionId,
+        runtime_state: &mut RuntimeState,
         logical_subscriptions: &mut HashMap<ClientSubscriptionId, LogicalSubscription>,
         subscribers_by_key: &mut HashMap<SubscriptionKey, HashSet<ClientSubscriptionId>>,
         dependency_refcounts: &mut HashMap<SubscriptionKey, usize>,
@@ -609,6 +622,9 @@ impl PhoenixClient {
                     *count -= 1;
                 } else {
                     dependency_refcounts.remove(&key);
+                    // A later subscription must start from its own snapshot,
+                    // not this one's last balances.
+                    runtime_state.traders.remove(&key);
                     deactivated.push(key);
                 }
             }
@@ -676,6 +692,17 @@ impl PhoenixClient {
                 for symbol in metadata.collateral_pricing_symbols() {
                     dependencies.insert(SubscriptionKey::market(symbol.to_string()));
                 }
+            }
+            PhoenixSubscription::AllSubaccountsMargin {
+                authority,
+                trader_pda_index,
+            } => {
+                dependencies.insert(SubscriptionKey::trader(authority, *trader_pda_index));
+                dependencies.insert(SubscriptionKey::exchange());
+                dependencies.insert(SubscriptionKey::spot_collateral_stats());
+                // All markets: positions, orders and perp-priced spot
+                // collateral can reference any market.
+                dependencies.insert(SubscriptionKey::market_stats_v2(None));
             }
         }
 
@@ -926,6 +953,8 @@ impl PhoenixClient {
 
                 if let Err(e) = runtime_state.metadata.apply_market_stats(&update) {
                     warn!("Failed to apply market stats for {}: {}", symbol, e);
+                } else if update.cumulative_funding_quote_lots_per_base_lot.is_some() {
+                    runtime_state.anchor_trader_funding();
                 }
 
                 stale.extend(Self::dispatch_raw_event(
@@ -949,12 +978,26 @@ impl PhoenixClient {
                 ));
             }
             ServerMessage::MarketStatsV2(update) => {
+                let applied = runtime_state.metadata.apply_market_stats_v2(&update);
                 stale.extend(Self::dispatch_raw_event(
                     key,
-                    PhoenixClientEvent::MarketStatsV2Update { update },
+                    PhoenixClientEvent::MarketStatsV2Update {
+                        update: update.clone(),
+                    },
                     logical_subscriptions,
                     subscribers_by_key,
                 ));
+                if applied {
+                    runtime_state.anchor_trader_funding();
+                    stale.extend(Self::dispatch_margin_events(
+                        key,
+                        MarginTrigger::MarketStatsV2(update),
+                        None,
+                        runtime_state,
+                        logical_subscriptions,
+                        subscribers_by_key,
+                    ));
+                }
             }
             ServerMessage::SpotCollateralStats(update) => {
                 let changed = runtime_state.metadata.apply_spot_collateral_stats(&update);
@@ -1073,6 +1116,14 @@ impl PhoenixClient {
                     }
                 };
 
+                // Trader state starts from a snapshot; a delta without one
+                // would publish partial balances as the trader's state.
+                if prev_trader.is_none()
+                    && !matches!(update.content, TraderStatePayload::Snapshot(_))
+                {
+                    debug!("Ignoring trader delta before the first snapshot");
+                    return (stale, spot_collaterals_changed);
+                }
                 let trader = runtime_state
                     .traders
                     .entry(trader_key.clone())
@@ -1084,6 +1135,7 @@ impl PhoenixClient {
                         ))
                     });
                 trader.apply_update(&update);
+                trader.anchor_funding(&runtime_state.metadata);
 
                 stale.extend(Self::dispatch_raw_event(
                     &trader_key,
@@ -1220,6 +1272,7 @@ impl PhoenixClient {
             if matches!(
                 logical.subscription,
                 PhoenixSubscription::TraderMargin { .. }
+                    | PhoenixSubscription::AllSubaccountsMargin { .. }
             ) {
                 continue;
             }
@@ -1251,27 +1304,45 @@ impl PhoenixClient {
                 continue;
             };
 
-            let PhoenixSubscription::TraderMargin {
-                authority,
-                trader_pda_index,
-                subaccount_index,
-                ..
-            } = &logical.subscription
-            else {
-                continue;
+            let (authority, trader_pda_index, subaccount_index) = match &logical.subscription {
+                PhoenixSubscription::TraderMargin {
+                    authority,
+                    trader_pda_index,
+                    subaccount_index,
+                    ..
+                } => (authority, trader_pda_index, subaccount_index),
+                PhoenixSubscription::AllSubaccountsMargin {
+                    authority,
+                    trader_pda_index,
+                } => {
+                    let trader_key = SubscriptionKey::trader(authority, *trader_pda_index);
+                    // Nothing to report until the first trader snapshot.
+                    let Some(trader) = runtime_state.traders.get(&trader_key) else {
+                        continue;
+                    };
+                    let event = PhoenixClientEvent::SubaccountMarginsUpdate {
+                        trader_key,
+                        trigger: trigger.clone(),
+                        margins: Self::compute_subaccount_margins(trader, &runtime_state.metadata),
+                        trader: trader.clone(),
+                        metadata: runtime_state.metadata.clone(),
+                    };
+                    if logical.event_tx.send(event).is_err() {
+                        stale.push(*subscription_id);
+                    }
+                    continue;
+                }
+                _ => continue,
             };
 
             let trader_key = SubscriptionKey::trader(authority, *trader_pda_index);
             let margin = runtime_state
                 .traders
                 .get(&trader_key)
-                .and_then(|trader| trader.subaccount(*subaccount_index))
-                .and_then(|subaccount| {
-                    subaccount
-                        .to_trader_portfolio_with_metadata(&runtime_state.metadata)
-                        .compute_margin(&runtime_state.metadata)
-                        .ok()
-                });
+                .and_then(|trader| {
+                    trader.subaccount_portfolio(*subaccount_index, &runtime_state.metadata)
+                })
+                .and_then(|portfolio| portfolio.compute_margin(&runtime_state.metadata).ok());
 
             let event = PhoenixClientEvent::MarginUpdate {
                 trader_key,
@@ -1287,5 +1358,471 @@ impl PhoenixClient {
         }
 
         stale
+    }
+
+    /// Margin for every subaccount of `trader`, omitting subaccounts whose
+    /// margin cannot be computed from `metadata` yet.
+    fn compute_subaccount_margins(
+        trader: &Trader,
+        metadata: &PhoenixMetadata,
+    ) -> BTreeMap<u8, TraderPortfolioMargin> {
+        trader
+            .subaccounts
+            .keys()
+            .filter_map(|index| {
+                trader
+                    .subaccount_portfolio(*index, metadata)?
+                    .compute_margin(metadata)
+                    .ok()
+                    .map(|margin| (*index, margin))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use phoenix_rise_math::{
+        CollateralSwap, CollateralSwapAsset, CollateralSwapProjectionError, SignedQuoteLots,
+        project_collateral_swap,
+    };
+    use phoenix_rise_types::exchange_ws::ExchangeWsLeverageTier;
+    use phoenix_rise_types::prelude::{MarketStatsV2Data, MarketStatsV2Update};
+    use serde_json::json;
+
+    use super::*;
+
+    fn metadata() -> PhoenixMetadata {
+        let mut snapshot = crate::exchange_cache::tests::build_snapshot(1, 0);
+        snapshot.markets[0].leverage_tiers = [(20, 1_000), (10, 2_000), (5, 3_000), (2, 4_000)]
+            .into_iter()
+            .map(|(max_leverage, size)| ExchangeWsLeverageTier {
+                max_leverage,
+                max_size_base_lots: size.into(),
+                limit_order_risk_factor: 5_000,
+            })
+            .collect();
+        PhoenixMetadata::from_exchange_snapshot(&snapshot).unwrap()
+    }
+
+    fn trader_snapshot(authority: &Pubkey) -> ServerMessage {
+        let subaccount = |index: u8, collateral: &str| json!({"subaccountIndex": index, "sequence": 1, "collateral": collateral});
+        trader_snapshot_with(
+            authority,
+            vec![subaccount(0, "100000000"), subaccount(3, "50000000")],
+        )
+    }
+
+    fn trader_snapshot_with(
+        authority: &Pubkey,
+        subaccounts: Vec<serde_json::Value>,
+    ) -> ServerMessage {
+        ServerMessage::TraderState(
+            serde_json::from_value(json!({
+                "authority": authority.to_string(), "traderPdaIndex": 0, "slot": 10,
+                "messageType": "snapshot", "version": 1,
+                "capabilities": {"flags": 63, "state": "active", "capabilities": {
+                    "placeLimitOrder": {"immediate": true},
+                    "placeMarketOrder": {"immediate": true},
+                    "riskIncreasingTrade": {"immediate": true},
+                    "riskReducingTrade": {"immediate": true},
+                    "depositCollateral": {"immediate": true},
+                    "withdrawCollateral": {"immediate": true}
+                }},
+                "makerFeeOverrideMultiplier": 1.0, "takerFeeOverrideMultiplier": 1.0,
+                "subaccounts": subaccounts,
+            }))
+            .unwrap(),
+        )
+    }
+
+    /// Cross subaccount holding `base_lots` of SOL-PERP with `unsettled`
+    /// funding and the given resting orders.
+    fn sol_long_subaccount(
+        base_lots: i64,
+        unsettled: i64,
+        orders: Vec<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut subaccount = json!({
+            "subaccountIndex": 0, "sequence": 1, "collateral": "100000000",
+            "positions": [{
+                "symbol": "SOL-PERP",
+                "positionSequenceNumber": "1",
+                "basePositionLots": base_lots.to_string(),
+                "entryPriceTicks": "1500",
+                "entryPriceUsd": "150",
+                "virtualQuotePositionLots": (-150_000 * base_lots).to_string(),
+                "unsettledFundingQuoteLots": unsettled.to_string(),
+                "accumulatedFundingQuoteLots": "0",
+            }],
+        });
+        if !orders.is_empty() {
+            subaccount["orders"] = json!([{"symbol": "SOL-PERP", "orders": orders}]);
+        }
+        subaccount
+    }
+
+    fn sol_order(side: &str, base_lots: u64) -> serde_json::Value {
+        json!({
+            "orderSequenceNumber": "7", "side": side, "orderType": "limit",
+            // At the 150 USD mark, so neither side reserves a fill loss.
+            "priceTicks": "1500", "priceUsd": "150",
+            "sizeRemainingLots": base_lots.to_string(),
+            "initialSizeLots": base_lots.to_string(),
+            "reduceOnly": false, "status": "open",
+        })
+    }
+
+    fn market_stats_v2_with_funding(cumulative_funding: &str) -> ServerMessage {
+        let ServerMessage::MarketStatsV2(mut update) = market_stats_v2() else {
+            unreachable!();
+        };
+        update.stats[0].cumulative_funding_quote_lots_per_base_lot =
+            Some(cumulative_funding.to_string());
+        ServerMessage::MarketStatsV2(update)
+    }
+
+    struct MarginHarness {
+        authority: Pubkey,
+        runtime_state: RuntimeState,
+        logical_subscriptions: HashMap<ClientSubscriptionId, LogicalSubscription>,
+        subscribers_by_key: HashMap<SubscriptionKey, HashSet<ClientSubscriptionId>>,
+        dependency_refcounts: HashMap<SubscriptionKey, usize>,
+        next_subscription_id: ClientSubscriptionId,
+    }
+
+    impl MarginHarness {
+        fn new() -> Self {
+            Self {
+                authority: Pubkey::new_unique(),
+                runtime_state: RuntimeState::new(metadata()),
+                logical_subscriptions: HashMap::new(),
+                subscribers_by_key: HashMap::new(),
+                dependency_refcounts: HashMap::new(),
+                next_subscription_id: 1,
+            }
+        }
+
+        fn subscribe(
+            &mut self,
+        ) -> (
+            ClientSubscriptionId,
+            mpsc::UnboundedReceiver<PhoenixClientEvent>,
+        ) {
+            let (id, rx, _) = PhoenixClient::register_subscription(
+                PhoenixSubscription::all_subaccounts_margin(self.authority, 0),
+                &self.runtime_state,
+                &mut self.logical_subscriptions,
+                &mut self.subscribers_by_key,
+                &mut self.dependency_refcounts,
+                &mut self.next_subscription_id,
+            )
+            .unwrap();
+            (id, rx)
+        }
+
+        fn unsubscribe(&mut self, id: ClientSubscriptionId) {
+            PhoenixClient::remove_subscription(
+                id,
+                &mut self.runtime_state,
+                &mut self.logical_subscriptions,
+                &mut self.subscribers_by_key,
+                &mut self.dependency_refcounts,
+            );
+        }
+
+        fn deliver_trader(&mut self, message: ServerMessage) {
+            PhoenixClient::handle_ws_message(
+                &SubscriptionKey::trader(&self.authority, 0),
+                message,
+                &mut self.runtime_state,
+                &mut self.logical_subscriptions,
+                &self.subscribers_by_key,
+            );
+        }
+
+        fn deliver_stats(&mut self, message: ServerMessage) {
+            PhoenixClient::handle_ws_message(
+                &SubscriptionKey::market_stats_v2(None),
+                message,
+                &mut self.runtime_state,
+                &mut self.logical_subscriptions,
+                &self.subscribers_by_key,
+            );
+        }
+    }
+
+    fn cross_margin(rx: &mut mpsc::UnboundedReceiver<PhoenixClientEvent>) -> TraderPortfolioMargin {
+        let Ok(PhoenixClientEvent::SubaccountMarginsUpdate { mut margins, .. }) = rx.try_recv()
+        else {
+            panic!("expected a subaccount margins update");
+        };
+        margins.remove(&0).expect("cross subaccount margin")
+    }
+
+    fn market_stats_v2() -> ServerMessage {
+        ServerMessage::MarketStatsV2(MarketStatsV2Update {
+            symbols: None,
+            slot: Some(11),
+            slot_index: Some(0),
+            stats: vec![MarketStatsV2Data {
+                cumulative_funding_quote_lots_per_base_lot: None,
+                symbol: "SOL-PERP".to_string(),
+                display_name: None,
+                timestamp: 0,
+                open_interest: 0.0,
+                mark_price: 150.0,
+                mid_price: None,
+                oracle_price: 150.0,
+                oracle_price_slot: None,
+                mark_price_slot: None,
+                prev_day_mark_price: 150.0,
+                day_volume_usd: 0.0,
+                day_volume_base: 0.0,
+                current_funding_rate: 0.0,
+                eight_hour_funding_rate: 0.0,
+                annualized_funding_rate: 0.0,
+            }],
+        })
+    }
+
+    /// A single-subaccount margin subscription never reported isolated
+    /// subaccounts, and batched market stats did not trigger recomputation.
+    #[test]
+    fn all_subaccounts_margin_reports_every_subaccount_on_trader_and_v2_updates() {
+        let authority = Pubkey::new_unique();
+        let mut runtime_state = RuntimeState::new(metadata());
+        let mut logical_subscriptions = HashMap::new();
+        let mut subscribers_by_key = HashMap::new();
+        let mut dependency_refcounts = HashMap::new();
+        let mut next_subscription_id = 1;
+        let (_, mut rx, activated) = PhoenixClient::register_subscription(
+            PhoenixSubscription::all_subaccounts_margin(authority, 0),
+            &runtime_state,
+            &mut logical_subscriptions,
+            &mut subscribers_by_key,
+            &mut dependency_refcounts,
+            &mut next_subscription_id,
+        )
+        .unwrap();
+        assert!(activated.contains(&SubscriptionKey::market_stats_v2(None)));
+        assert!(activated.contains(&SubscriptionKey::trader(&authority, 0)));
+
+        // Prices before the first trader snapshot have nothing to report.
+        let v2_key = SubscriptionKey::market_stats_v2(None);
+        PhoenixClient::handle_ws_message(
+            &v2_key,
+            market_stats_v2(),
+            &mut runtime_state,
+            &mut logical_subscriptions,
+            &subscribers_by_key,
+        );
+        assert!(rx.try_recv().is_err());
+
+        PhoenixClient::handle_ws_message(
+            &SubscriptionKey::trader(&authority, 0),
+            trader_snapshot(&authority),
+            &mut runtime_state,
+            &mut logical_subscriptions,
+            &subscribers_by_key,
+        );
+        let Ok(PhoenixClientEvent::SubaccountMarginsUpdate {
+            margins, trigger, ..
+        }) = rx.try_recv()
+        else {
+            panic!("expected a subaccount margins update");
+        };
+        assert!(matches!(trigger, MarginTrigger::Trader(_)));
+        assert_eq!(margins.keys().copied().collect::<Vec<_>>(), vec![0, 3]);
+        assert_eq!(
+            margins[&3].quote_lot_collateral,
+            SignedQuoteLots::new(50_000_000)
+        );
+        // Each margin names its own account, not the cross account's
+        // defaults.
+        assert_eq!(
+            (
+                margins[&3].authority,
+                margins[&3].trader_pda_index,
+                margins[&3].trader_subaccount_index
+            ),
+            (authority, 0, 3)
+        );
+        assert_eq!(margins[&0].trader_subaccount_index, 0);
+        // An isolated subaccount's portfolio must fail the cross-margin
+        // requirement for collateral swaps.
+        let trader = &runtime_state.traders[&SubscriptionKey::trader(&authority, 0)];
+        let swap = CollateralSwap {
+            input: CollateralSwapAsset::Quote,
+            output: CollateralSwapAsset::Spot {
+                asset_index: 0xffff_0000,
+            },
+            amount_in: 1_000_000,
+            min_amount_out: 1,
+            unsettled_funding: SignedQuoteLots::ZERO,
+            output_trader_max_balance: None,
+            output_index_price: None,
+        };
+        let isolated = trader
+            .subaccount_portfolio(3, &runtime_state.metadata)
+            .unwrap();
+        assert!(matches!(
+            project_collateral_swap(
+                &isolated,
+                &swap,
+                runtime_state.metadata.spot_collateral_params()
+            ),
+            Err(CollateralSwapProjectionError::NotCrossMargin)
+        ));
+        let cross = trader
+            .subaccount_portfolio(0, &runtime_state.metadata)
+            .unwrap();
+        assert!(!matches!(
+            project_collateral_swap(
+                &cross,
+                &swap,
+                runtime_state.metadata.spot_collateral_params()
+            ),
+            Err(CollateralSwapProjectionError::NotCrossMargin)
+        ));
+        // Raw trader updates are not forwarded to margin subscriptions.
+        assert!(rx.try_recv().is_err());
+
+        PhoenixClient::handle_ws_message(
+            &v2_key,
+            market_stats_v2(),
+            &mut runtime_state,
+            &mut logical_subscriptions,
+            &subscribers_by_key,
+        );
+        let Ok(PhoenixClientEvent::SubaccountMarginsUpdate {
+            margins, trigger, ..
+        }) = rx.try_recv()
+        else {
+            panic!("expected a subaccount margins update");
+        };
+        assert!(matches!(trigger, MarginTrigger::MarketStatsV2(_)));
+        assert_eq!(margins.len(), 2);
+    }
+
+    /// Positions were margined against a zero funding snapshot, so a freshly
+    /// settled long showed the market's whole funding accumulator as
+    /// unsettled funding.
+    #[test]
+    fn live_funding_moves_from_the_trader_snapshot_value() {
+        let mut harness = MarginHarness::new();
+        let (_, mut rx) = harness.subscribe();
+        harness.deliver_stats(market_stats_v2_with_funding("-250"));
+        harness.deliver_trader(trader_snapshot_with(
+            &harness.authority,
+            vec![sol_long_subaccount(1, 0, Vec::new())],
+        ));
+        assert_eq!(
+            cross_margin(&mut rx).margin.unsettled_funding,
+            SignedQuoteLots::ZERO
+        );
+
+        // The accumulator rises by 250 per base lot: the 1-lot long owes 250.
+        harness.deliver_stats(market_stats_v2_with_funding("0"));
+        assert_eq!(
+            cross_margin(&mut rx).margin.unsettled_funding,
+            SignedQuoteLots::new(-250)
+        );
+    }
+
+    #[test]
+    fn trader_first_snapshot_anchors_at_first_observed_funding() {
+        let mut harness = MarginHarness::new();
+        let (_, mut rx) = harness.subscribe();
+        harness.deliver_trader(trader_snapshot_with(
+            &harness.authority,
+            vec![sol_long_subaccount(1, 0, Vec::new())],
+        ));
+        rx.try_recv().unwrap();
+        harness.deliver_stats(market_stats_v2());
+        rx.try_recv().unwrap();
+        harness.deliver_stats(market_stats_v2_with_funding("-250"));
+        assert_eq!(
+            cross_margin(&mut rx).margin.unsettled_funding,
+            SignedQuoteLots::ZERO
+        );
+        harness.deliver_stats(market_stats_v2_with_funding("0"));
+        let PhoenixClientEvent::SubaccountMarginsUpdate {
+            margins,
+            trader,
+            metadata,
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected a subaccount margins update");
+        };
+        assert_eq!(
+            margins[&0].margin.unsettled_funding,
+            SignedQuoteLots::new(-250)
+        );
+        assert_eq!(
+            margins[&0],
+            trader
+                .subaccount_portfolio(0, &metadata)
+                .unwrap()
+                .compute_margin(&metadata)
+                .unwrap()
+        );
+    }
+
+    /// The portfolio converter only recognized `"Buy"`, so a wire `"Bid"`
+    /// became an ask that reduced a long instead of adding to it.
+    #[test]
+    fn resting_bid_on_a_long_adds_margin() {
+        let mut harness = MarginHarness::new();
+        let (_, mut rx) = harness.subscribe();
+        harness.deliver_stats(market_stats_v2());
+        let mut initial_margin = |side: &str| {
+            harness.deliver_trader(trader_snapshot_with(
+                &harness.authority,
+                vec![sol_long_subaccount(10, 0, vec![sol_order(side, 10)])],
+            ));
+            cross_margin(&mut rx).margin.initial_margin
+        };
+        let with_ask = initial_margin("Ask");
+        let with_bid = initial_margin("Bid");
+        assert!(
+            with_bid > with_ask,
+            "bid margin {with_bid:?} should exceed reducing ask margin {with_ask:?}"
+        );
+    }
+
+    /// Removing the last subscriber kept the trader's balances, so a
+    /// resubscription reported margin from them on its first market tick,
+    /// before its own trader snapshot arrived.
+    #[test]
+    fn resubscription_waits_for_its_own_trader_snapshot() {
+        let mut harness = MarginHarness::new();
+        let (id, mut rx) = harness.subscribe();
+        harness.deliver_stats(market_stats_v2());
+        harness.deliver_trader(trader_snapshot(&harness.authority));
+        cross_margin(&mut rx);
+
+        harness.unsubscribe(id);
+        let (_, mut rx) = harness.subscribe();
+        harness.deliver_stats(market_stats_v2());
+        assert!(rx.try_recv().is_err());
+
+        // A delta cannot stand in for the snapshot.
+        harness.deliver_trader(ServerMessage::TraderState(
+            serde_json::from_value(json!({
+                "authority": harness.authority.to_string(), "traderPdaIndex": 0,
+                "slot": 12, "messageType": "delta", "version": 1,
+                "deltas": [{"subaccountIndex": 0, "sequence": 2, "collateral": "1"}],
+            }))
+            .unwrap(),
+        ));
+        assert!(rx.try_recv().is_err());
+
+        harness.deliver_trader(trader_snapshot(&harness.authority));
+        assert_eq!(
+            cross_margin(&mut rx).quote_lot_collateral,
+            SignedQuoteLots::new(100_000_000)
+        );
     }
 }

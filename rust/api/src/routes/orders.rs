@@ -432,10 +432,14 @@ fn collateral_transfer_amount(
 ) -> Result<u64, PhoenixHttpError> {
     match collateral {
         Some(IsolatedCollateralFlow::TransferFromCrossMargin { collateral }) => Ok(*collateral),
-        Some(IsolatedCollateralFlow::Deposit { .. }) => Err(PhoenixHttpError::ApiError {
+        Some(
+            IsolatedCollateralFlow::Deposit { .. }
+            | IsolatedCollateralFlow::TransferSpotFromCrossMargin { .. }
+            | IsolatedCollateralFlow::Combined(_),
+        ) => Err(PhoenixHttpError::ApiError {
             status: 0,
-            message: "IsolatedCollateralFlow::Deposit is not supported by the server-side \
-                      endpoint; use TransferFromCrossMargin instead"
+            message: "Only IsolatedCollateralFlow::TransferFromCrossMargin is supported by the \
+                      server-side endpoint; build other flows locally with PhoenixTxBuilder"
                 .to_string(),
             error_code: None,
         }),

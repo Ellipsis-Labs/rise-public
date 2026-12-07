@@ -23,8 +23,9 @@ use crate::quantities::{
 };
 use crate::risk::{MarginError, MarginState, RiskAction, RiskState, RiskTier};
 use crate::spot_collateral::{
-    SpotCollateralParams, SpotCollateralPricing, SpotPrice, margin_retained_bps,
-    notional_spot_collateral, spot_collateral_price,
+    SpotCollateralParams, SpotCollateralPricing, SpotCollateralValuationError, SpotPrice,
+    margin_retained_bps, max_withdrawable_spot_collateral, notional_spot_collateral,
+    spot_collateral_price,
 };
 use crate::trader_position::TraderPosition;
 
@@ -2526,6 +2527,55 @@ impl TraderPortfolioMargin {
         Ok(prices)
     }
 
+    /// Maximum balance of one spot collateral asset, in native units, that can
+    /// be withdrawn while the withdrawal effective collateral
+    /// ([`Self::effective_collateral_for_withdrawals`] plus discounted spot
+    /// collateral) still covers the initial margin. See
+    /// [`crate::spot_collateral::max_withdrawable_spot_collateral`].
+    ///
+    /// `params` selects the asset by `asset_index` and supplies its discount
+    /// curve; `price` is the asset's current price per base lot (the pricing
+    /// perp's index price or the asset's own oracle price). Returns zero when
+    /// this portfolio holds none of the asset.
+    pub fn max_withdrawable_spot_collateral(
+        &self,
+        params: &SpotCollateralParams,
+        price: SpotPrice,
+    ) -> Result<u64, SpotCollateralValuationError> {
+        let Some(entry) = self
+            .spot_collaterals
+            .iter()
+            .find(|entry| entry.asset_index == params.asset_index && entry.balance != 0)
+        else {
+            return Ok(0);
+        };
+        let (price, native_units_per_base_lot) = spot_collateral_price(
+            params,
+            price.ticks,
+            price.tick_size,
+            price.base_lot_decimals,
+        )?;
+        // Spot withdrawals and transfers are margin-checked with the
+        // withdrawal uPnL discount, like `collateral_swap_margin_state`.
+        let non_spot_effective_collateral = self
+            .spot_collaterals
+            .iter()
+            .filter(|other| other.asset_index != params.asset_index)
+            .try_fold(self.effective_collateral_for_withdrawals(), |acc, other| {
+                let discounted = i64::try_from(other.discounted.as_inner()).ok()?;
+                acc.checked_add(SignedQuoteLots::new(discounted))
+            })
+            .ok_or(SpotCollateralValuationError::Overflow)?;
+        max_withdrawable_spot_collateral(
+            non_spot_effective_collateral,
+            self.margin.initial_margin,
+            entry.balance,
+            params,
+            price,
+            native_units_per_base_lot,
+        )
+    }
+
     /// Maximum quote collateral transferable from cross margin to an isolated
     /// subaccount in the same trader PDA, before applying the locked-deposit
     /// reserve. Mirrors `get_max_quote_withdrawable_amount`: the tighter of the
@@ -3158,6 +3208,61 @@ mod tests {
         assert_eq!(
             margin.calculate_withdrawable_collateral_pre_lock().unwrap(),
             45
+        );
+    }
+
+    /// A spot withdrawal is margin-checked with the withdrawal uPnL discount.
+    /// Valuing it with the trading discount would let the whole balance out
+    /// although only half of it is withdrawable on-chain.
+    #[test]
+    fn max_withdrawable_spot_collateral_uses_withdrawal_upnl() {
+        // Flat 10% discount: 1 SOL is 50_000_000 notional, 45_000_000
+        // discounted.
+        let params = SpotCollateralParams {
+            asset_index: 4294901760,
+            symbol: "SOL".to_string(),
+            pricing: SpotCollateralPricing::Perp {
+                symbol: "SOL".to_string(),
+            },
+            decimals: 9,
+            max_per_trader_balance: u64::MAX,
+            max_global_balance: 1_000_000_000_000,
+            curr_global_balance: 0,
+            min_margin_discount: crate::quantities::BasisPoints::new(1_000),
+            max_margin_discount: crate::quantities::BasisPoints::new(1_000),
+        };
+        let margin = TraderPortfolioMargin {
+            spot_collaterals: vec![SpotCollateralMargin {
+                asset_index: 4294901760,
+                symbol: "SOL".to_string(),
+                pricing_market_symbol: Some("SOL".to_string()),
+                balance: 2_000_000_000,
+                native_units_per_base_lot: 1_000_000,
+                retained_bps: crate::quantities::BasisPoints::new(9_000),
+                notional: QuoteLots::new(100_000_000),
+                discounted: QuoteLots::new(90_000_000),
+            }],
+            margin: Margin {
+                initial_margin: QuoteLots::new(50_000_000),
+                // Trading uPnL alone would cover the initial margin.
+                discounted_unrealized_pnl: SignedQuoteLots::new(50_000_000),
+                discounted_pnl_for_withdrawals: SignedQuoteLots::new(5_000_000),
+                ..Margin::default()
+            },
+            ..TraderPortfolioMargin::default()
+        };
+        let price = SpotPrice {
+            ticks: Ticks::new(5_000),
+            tick_size: QuoteLotsPerBaseLotPerTick::new(10),
+            base_lot_decimals: 3,
+        };
+
+        // 5_000_000 withdrawal uPnL needs 1 SOL (45_000_000) retained.
+        assert_eq!(
+            margin
+                .max_withdrawable_spot_collateral(&params, price)
+                .unwrap(),
+            1_000_000_000
         );
     }
 

@@ -13,6 +13,8 @@
 //!
 //! Spot user and liquidation instructions are exposed here:
 //!
+//! - [`create_deposit_spot_ixs`] bundles a deposit: trader capacity, the
+//!   custody ATA, the token transfer, and the sync that credits it.
 //! - [`create_sync_spot_ix`] reconciles the accounted balance against the
 //!   custody ATA's actual token balance. Permissionless.
 //! - [`create_withdraw_spot_ix`] moves tokens out to any token account of the
@@ -38,12 +40,64 @@ use crate::constants::{
     get_associated_token_address, get_global_vault_address, get_native_sol_authority_address,
     get_trader_wallet_address,
 };
+use crate::create_ata::create_associated_token_account_idempotent_ix;
 use crate::error::PhoenixIxError;
 use crate::native_sol::{
-    PackedVenueInstructions, SwapDirection, SwapSlippage, encode_packed_instructions,
-    encode_swap_data, log_accounts, require_index_accounts,
+    PackedVenueInstructions, SwapDirection, SwapSlippage, create_realloc_trader_ix,
+    encode_packed_instructions, encode_swap_data, log_accounts, require_index_accounts,
 };
 use crate::types::{AccountMeta, Instruction, push_trader_index_accounts};
+
+////////////////////////////////////////////////////////////////////////////////
+// Deposit
+////////////////////////////////////////////////////////////////////////////////
+
+/// Deposit an SPL spot collateral asset: reserve trader capacity, create the
+/// custody ATA if needed, transfer `amount` tokens from `source_token_account`
+/// into it, then sync collateral.
+///
+/// The SPL counterpart of
+/// [`create_deposit_native_sol_ixs`](crate::native_sol::create_deposit_native_sol_ixs).
+/// `payer` pays rent for the capacity and the ATA; `trader_wallet` owns
+/// `source_token_account` and signs the transfer. The sync credits the deposit
+/// only up to the per-trader and exchange-wide caps; anything above stays in
+/// the custody ATA as uncounted excess. The trader must exist, or be
+/// registered earlier in the transaction.
+pub fn create_deposit_spot_ixs(
+    payer: Pubkey,
+    trader_wallet: Pubkey,
+    source_token_account: Pubkey,
+    amount: u64,
+    sync: SyncSpotParams,
+) -> Result<Vec<Instruction>, PhoenixIxError> {
+    if amount == 0 {
+        return Err(PhoenixIxError::InvalidDepositAmount);
+    }
+    let trader_account = sync.trader_account();
+    let mint = sync.mint();
+    let custody_owner = get_trader_wallet_address(&trader_account)?;
+    let custody_ata = get_associated_token_address(&custody_owner, &mint)?;
+    if source_token_account == custody_ata {
+        return Err(PhoenixIxError::InvalidDepositSource);
+    }
+    // SPL Token `Transfer` (instruction 3).
+    let mut transfer_data = vec![3_u8];
+    transfer_data.extend_from_slice(&amount.to_le_bytes());
+    Ok(vec![
+        create_realloc_trader_ix(payer, trader_wallet, trader_account),
+        create_associated_token_account_idempotent_ix(payer, custody_owner, mint)?,
+        Instruction {
+            program_id: SPL_TOKEN_PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::writable(source_token_account),
+                AccountMeta::writable(custody_ata),
+                AccountMeta::readonly_signer(trader_wallet),
+            ],
+            data: transfer_data,
+        },
+        create_sync_spot_ix(sync)?,
+    ])
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // SyncSpot
@@ -1799,6 +1853,52 @@ mod tests {
 
     fn ata_for(owner: Pubkey, mint: Pubkey) -> Pubkey {
         get_associated_token_address(&owner, &mint).unwrap()
+    }
+
+    #[test]
+    fn spot_deposit_funds_custody_ata_then_syncs() {
+        let (global_trader_index, active_trader_buffer) = index_accounts();
+        let (trader_account, mint, source) = (key(2), key(5), key(6));
+        let sync = SyncSpotParams::builder()
+            .trader_account(trader_account)
+            .mint(mint)
+            .perp_asset_map(key(7))
+            .global_trader_index(global_trader_index)
+            .active_trader_buffer(active_trader_buffer)
+            .build()
+            .unwrap();
+        let custody = ata_for(wallet_for(trader_account), mint);
+
+        let ixs = create_deposit_spot_ixs(key(3), key(1), source, 25_000, sync.clone()).unwrap();
+
+        assert_eq!(
+            ixs[0],
+            create_realloc_trader_ix(key(3), key(1), trader_account)
+        );
+        // The ATA is owned by the trader wallet PDA, not the authority.
+        assert_eq!(
+            ixs[1],
+            create_associated_token_account_idempotent_ix(key(3), wallet_for(trader_account), mint)
+                .unwrap()
+        );
+        assert_eq!(ixs[2].program_id, SPL_TOKEN_PROGRAM_ID);
+        assert_eq!(ixs[2].data, [3, 168, 97, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            ixs[2].accounts,
+            vec![
+                AccountMeta::writable(source),
+                AccountMeta::writable(custody),
+                AccountMeta::readonly_signer(key(1)),
+            ]
+        );
+        assert_eq!(ixs[3], create_sync_spot_ix(sync.clone()).unwrap());
+
+        assert!(create_deposit_spot_ixs(key(3), key(1), source, 0, sync.clone()).is_err());
+        // Transferring from the custody ATA into itself would credit nothing.
+        assert!(matches!(
+            create_deposit_spot_ixs(key(3), key(1), custody, 1, sync),
+            Err(PhoenixIxError::InvalidDepositSource)
+        ));
     }
 
     fn venue() -> PackedVenueInstructions {

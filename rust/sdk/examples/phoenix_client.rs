@@ -111,6 +111,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         MarginTrigger::SpotCollateralsUpdated => {
                             println!("Margin trigger: spot collaterals updated");
                         }
+                        MarginTrigger::MarketStatsV2(update) => {
+                            println!("Margin trigger: marketStatsV2 batch ({} markets)", update.stats.len());
+                        }
                     }
 
                     if let Some(margin) = margin {

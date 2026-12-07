@@ -3,6 +3,55 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.18.0 - 2026-12-07
+
+Source Phoenix commit: `ec778a0b611fb0172d782dec1017a0d57fc292a8`
+
+### Summary
+
+- Rise Rust 0.18.0 adds multicollateral support. Native SOL and SPL spot assets can now be held as collateral alongside USDC. Spot collateral is valued at the pricing perp's index price or the asset's own oracle price, with a balance-dependent haircut.
+- **api:**
+  - `PhoenixSubscription::all_subaccounts_margin(authority, pda_index)` combines `traderState`, `marketStatsV2`, `spotCollateralStats` and `exchange`. It emits `PhoenixClientEvent::SubaccountMarginsUpdate` with a `TraderPortfolioMargin` for every cross and isolated subaccount.
+  - `PhoenixMetadata` can be driven from your own streams with `apply_exchange_message`, `apply_market_stats_v2` and `apply_spot_collateral_stats`.
+  - `PhoenixMetadata::set_spot_collateral_sources` accepts parameters read from on-chain accounts.
+  - Collateral history v2 gains auto-paginating helpers (`get_all_user_collateral_history_v2`, `get_all_trader_collateral_history_v2`), paced by `CollateralHistoryPaginationOptions`.
+  - `CollateralEventV2::category_kind()` returns the new `CollateralEventCategory`, with `Unknown` for categories newer than the SDK.
+- **core / ix:**
+  - `PhoenixTxBuilder` gains spot collateral builders:
+    - deposits, withdrawals and sweeps for native SOL and SPL assets
+    - cross-to-isolated and isolated-to-cross transfers
+    - `build_close_and_sweep_isolated_subaccount`
+    - `SpotSweepOptions` for the `_with_options` variants
+  - `IsolatedCollateralFlow` can fund isolated orders with spot collateral (`TransferSpotFromCrossMargin`, `Combined`).
+  - New `ix` helpers: `create_deposit_spot_ixs` and `SpotCollateralToken`.
+  - `spot_collateral_sources_from_on_chain` and `TraderSnapshot::to_trader_portfolio` allow margin computation from RPC reads without the `exchange` channel.
+- **math / types:**
+  - New cap and headroom helpers: `spot_collateral_headroom`, `attributed_spot_deposit` and the sync-delta functions.
+  - `TraderPortfolioMargin::max_withdrawable_spot_collateral` computes the largest withdrawable balance of one asset.
+  - Collateral swap projection (`project_collateral_swap`, `is_collateral_swap_allowed`) allows a pre-flight margin check.
+  - A spot oracle with an explicit zero stale threshold is now treated as disabled and values at zero.
+  - New examples cover collateral history, deposit and sweep, swaps, live margin, and RPC-hybrid margin.
+
+### Breaking Changes
+
+- Exhaustive `match` expressions need new arms for these enums:
+  - `MarginTrigger` gains `MarketStatsV2`.
+  - `PhoenixClientEvent` gains `SubaccountMarginsUpdate`.
+  - `PhoenixSubscription` gains `AllSubaccountsMargin`.
+  - `IsolatedCollateralFlow` gains `TransferSpotFromCrossMargin` and `Combined`.
+- `Position` has a new public field, `cumulative_funding_snapshot: Option<i64>`. Code that builds it as a struct literal must initialize it, usually with `None`.
+- `PhoenixIxError` gains the variant `InvalidDepositSource`.
+- Server-side isolated order helpers now reject `IsolatedCollateralFlow::TransferSpotFromCrossMargin` and `Combined`, as well as `Deposit`. Only `TransferFromCrossMargin` is supported. Build the other flows locally with `PhoenixTxBuilder`.
+- `PhoenixClient` clears cached trader state and observed funding on each reconnect. Margin is not emitted until fresh trader snapshots arrive.
+
+### Consumer Notes
+
+- All workspace crates move from 0.17.0 to 0.18.0. Update every `phoenix-rise*` dependency together.
+- Spot deposits are credited only up to the per-trader and global caps. Any excess stays uncounted and has no margin value. Size deposits with `spot_collateral_headroom`, and sweep leftovers with `build_sweep_excess_collateral`.
+- `SubaccountMarginsUpdate` omits any subaccount whose margin cannot be computed yet, for example when a position's market has no price.
+- Collateral swaps through `POST /v1/ix/swap` need an authenticated client (`PhoenixHttpClient::new_from_env_with_auth`). The projection checks the quoted amounts only. Verify the returned transaction before signing.
+- With RPC-sourced spot parameters, live perp prices still need `marketStatsV2` updates applied to `PhoenixMetadata`.
+
 ## v0.17.0 - 2026-12-04
 
 Source Phoenix commit: `88ffa4795bb5f57e020c7514190c71a7634e5b3e`

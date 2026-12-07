@@ -26,7 +26,7 @@
 //! *quote* withdrawals because it cannot back one.
 
 use crate::quantities::{
-    BasisPoints, QuoteLots, QuoteLotsPerBaseLot, QuoteLotsPerBaseLotPerTick, Ticks,
+    BasisPoints, QuoteLots, QuoteLotsPerBaseLot, QuoteLotsPerBaseLotPerTick, SignedQuoteLots, Ticks,
 };
 
 /// Index of native SOL's entry in the trader position map.
@@ -224,6 +224,53 @@ pub fn discounted_spot_collateral(
     retained
         .apply_to_quote_lots(notional)
         .ok_or(SpotCollateralValuationError::Overflow)
+}
+
+/// Maximum balance of one spot collateral asset, in native units, that can be
+/// withdrawn while the remaining effective collateral still covers
+/// `initial_margin`.
+///
+/// `non_spot_effective_collateral` is the trader's effective collateral
+/// excluding this asset's discounted value. Positions are unchanged by the
+/// withdrawal, so the constraint is
+/// `non_spot_effective_collateral + discounted(balance - withdrawn) >=
+/// initial_margin`. Returns the whole balance when the remaining collateral
+/// already covers the requirement, and zero when the account is not healthy
+/// even with the full balance.
+pub fn max_withdrawable_spot_collateral(
+    non_spot_effective_collateral: SignedQuoteLots,
+    initial_margin: QuoteLots,
+    balance: u64,
+    params: &SpotCollateralParams,
+    price: QuoteLotsPerBaseLot,
+    native_units_per_base_lot: u64,
+) -> Result<u64, SpotCollateralValuationError> {
+    let non_spot = i128::from(non_spot_effective_collateral.as_inner());
+    let required = i128::from(initial_margin.as_inner());
+    if non_spot >= required {
+        return Ok(balance);
+    }
+    let covers = |retained: u64| -> Result<bool, SpotCollateralValuationError> {
+        let discounted =
+            discounted_spot_collateral(params, price, native_units_per_base_lot, retained)?;
+        Ok(non_spot + i128::from(discounted.as_inner()) >= required)
+    };
+    if !covers(balance)? {
+        return Ok(0);
+    }
+
+    // Smallest retained balance that still covers the requirement. The
+    // discounted value is non-decreasing in the balance under a valid curve.
+    let (mut lo, mut hi) = (0u64, balance);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if covers(mid)? {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(balance - lo)
 }
 
 /// Linear interpolation of the retained fraction between the endpoints, then
@@ -461,5 +508,39 @@ mod tests {
             margin_retained_bps(&params(2_000, 1_000, 1_000), 1),
             Err(SpotCollateralValuationError::InvalidDiscountCurve)
         );
+    }
+
+    /// One base lot is 0.01 SOL priced at 1,000 quote lots and the curve keeps
+    /// a flat 90%, so 1 SOL is worth 90,000 discounted quote lots.
+    fn flat_curve_withdrawal(non_spot: i64, initial_margin: u64) -> u64 {
+        let (price, units) = price(1_000);
+        max_withdrawable_spot_collateral(
+            SignedQuoteLots::new(non_spot),
+            QuoteLots::new(initial_margin),
+            1_000_000_000,
+            &params(1_000, 1_000, 100_000_000_000_000),
+            price,
+            units,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn whole_balance_is_withdrawable_when_other_collateral_covers_margin() {
+        assert_eq!(flat_curve_withdrawal(100, 100), 1_000_000_000);
+    }
+
+    #[test]
+    fn nothing_is_withdrawable_from_an_unhealthy_account() {
+        assert_eq!(flat_curve_withdrawal(0, 100_000), 0);
+    }
+
+    /// Retaining 0.5 SOL leaves exactly 45,000 discounted quote lots, one
+    /// lamport less leaves 44,999; at 45,001 the floors push the retained
+    /// balance to 50,002 notional lots.
+    #[test]
+    fn partial_withdrawal_stops_at_the_exact_covering_balance() {
+        assert_eq!(flat_curve_withdrawal(0, 45_000), 500_000_000);
+        assert_eq!(flat_curve_withdrawal(0, 45_001), 499_980_000);
     }
 }

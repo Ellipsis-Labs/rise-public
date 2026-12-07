@@ -19,7 +19,7 @@ use phoenix_rise_ix::prelude::{
     SelfTradeBehavior, Side, SplApproveParams, StopLossOrderKind, SyncParentToChildParams,
     TraderPreferenceKind, TransferCollateralChildToParentParams, TransferCollateralParams,
     TriggerOrderParams, UncrossCrankParams, WithdrawFundsParams, WithdrawToTargetLeverageParams,
-    client_order_id_to_bytes, create_associated_token_account_idempotent_ix, create_cancel_all_ix,
+    create_associated_token_account_idempotent_ix, create_cancel_all_ix,
     create_cancel_orders_by_id_ix, create_cancel_stop_loss_ix, create_cancel_up_to_ix,
     create_create_conditional_orders_account_ix, create_deposit_funds_ix, create_ember_deposit_ix,
     create_ember_withdraw_ix, create_hawkeye_view_bbo_ix, create_hawkeye_view_funding_ix,
@@ -28,11 +28,12 @@ use phoenix_rise_ix::prelude::{
     create_place_limit_order_with_conditionals_ix, create_place_market_order_delegated_ix,
     create_place_market_order_ix, create_place_multi_limit_order_ix,
     create_place_multi_limit_order_v2_ix, create_place_position_conditional_order_ix,
-    create_place_stop_loss_ix, create_register_trader_ix, create_spl_approve_ix,
-    create_sync_parent_to_child_ix, create_transfer_collateral_child_to_parent_ix,
-    create_transfer_collateral_ix, create_uncross_crank_ix, create_withdraw_funds_ix,
-    create_withdraw_to_target_leverage_ix, get_associated_token_address,
-    get_conditional_orders_address, get_ember_state_address, get_stop_loss_address, usdc_mint,
+    create_place_stop_loss_ix, create_realloc_trader_ix, create_register_trader_ix,
+    create_spl_approve_ix, create_sync_parent_to_child_ix,
+    create_transfer_collateral_child_to_parent_ix, create_transfer_collateral_ix,
+    create_uncross_crank_ix, create_withdraw_funds_ix, create_withdraw_to_target_leverage_ix,
+    get_associated_token_address, get_conditional_orders_address, get_ember_state_address,
+    get_stop_loss_address, usdc_mint,
 };
 use phoenix_rise_math::{MathError, quote_usd_to_quote_lots};
 use solana_instruction::Instruction;
@@ -48,6 +49,18 @@ use crate::order_tickets::{
 use crate::{
     CROSS_MARGIN_SUBACCOUNT_IDX, ExchangeMarketConfig, PhoenixMetadata, Trader, TraderKey,
 };
+
+mod spot_collateral;
+pub use spot_collateral::SpotSweepOptions;
+
+/// USDC balances, in quote lots, of an isolated subaccount and its parent as
+/// funding legs are applied in order. The child stays signed so a deposit into
+/// a child with USDC debt first repays that debt.
+#[derive(Debug, Clone, Copy)]
+struct ProjectedQuoteBalances {
+    child: i128,
+    parent: u64,
+}
 
 const DEFAULT_CONDITIONAL_ORDERS_CAPACITY: u8 = 8;
 const MAX_METADATA_ACCOUNT_KEYS: usize = 256;
@@ -107,6 +120,10 @@ pub enum PhoenixTxBuilderError {
     /// order instruction, not follow-on conditional-order legs.
     #[error("Delegated market orders do not support bracket legs in the local tx builder")]
     UnsupportedDelegatedMarketOrderBrackets,
+
+    /// The exchange metadata has no mint for this spot collateral asset index.
+    #[error("Unknown spot collateral asset index: {0:#x}")]
+    UnknownSpotCollateral(u32),
 
     /// Exchange metadata contains more dynamic accounts than a single Solana
     /// transaction can reasonably carry.
@@ -1636,46 +1653,102 @@ impl<'a> PhoenixTxBuilder<'a> {
             ixs.extend(self.register_and_sync_subaccount(&trader.key, &sub_key)?);
         }
 
-        match collateral {
-            Some(IsolatedCollateralFlow::TransferFromCrossMargin { collateral }) => {
-                let existing = trader
-                    .get_collateral_for_subaccount(sub_key.subaccount_index)
-                    .as_inner()
-                    .max(0) as u64;
-                if *collateral > existing {
-                    let transfer_amount = *collateral - existing;
-
-                    let parent_collateral = trader
-                        .primary_subaccount()
-                        .map(|s| s.collateral.as_inner().max(0) as u64)
-                        .unwrap_or(0);
-
-                    if parent_collateral < transfer_amount {
-                        return Err(PhoenixTxBuilderError::InsufficientParentCollateral {
-                            need: transfer_amount,
-                            have: parent_collateral,
-                        });
-                    }
-
-                    ixs.extend(self.build_transfer_collateral_lots(
-                        sub_key.authority(),
-                        trader.key.pda(),
-                        sub_key.pda(),
-                        transfer_amount,
-                    )?);
-                }
-            }
-            Some(IsolatedCollateralFlow::Deposit { usdc_amount }) => {
-                ixs.extend(self.build_deposit_funds_lots(
-                    sub_key.authority(),
-                    sub_key.pda(),
-                    *usdc_amount,
-                )?);
-            }
-            None => {}
+        if let Some(collateral) = collateral {
+            let mut quote = ProjectedQuoteBalances {
+                child: i128::from(
+                    trader
+                        .get_collateral_for_subaccount(sub_key.subaccount_index)
+                        .as_inner(),
+                ),
+                parent: trader
+                    .primary_subaccount()
+                    .map(|s| s.collateral.as_inner().max(0) as u64)
+                    .unwrap_or(0),
+            };
+            ixs.extend(
+                self.isolated_collateral_flow_ixs(trader, &sub_key, collateral, &mut quote)?,
+            );
         }
 
         Ok((sub_key, ixs))
+    }
+
+    /// Instructions that fund `sub_key` according to `flow`.
+    ///
+    /// `quote` starts as the trader snapshot's child and parent USDC balances
+    /// and is advanced by each leg, so later legs of a `Combined` flow see
+    /// what earlier legs moved.
+    fn isolated_collateral_flow_ixs(
+        &self,
+        trader: &Trader,
+        sub_key: &TraderKey,
+        flow: &IsolatedCollateralFlow,
+        quote: &mut ProjectedQuoteBalances,
+    ) -> Result<Vec<Instruction>, PhoenixTxBuilderError> {
+        match flow {
+            IsolatedCollateralFlow::TransferFromCrossMargin { collateral } => {
+                let target = i128::from(*collateral);
+                if target <= quote.child {
+                    return Ok(Vec::new());
+                }
+                let transfer_amount = target
+                    .checked_sub(quote.child)
+                    .and_then(|shortfall| u64::try_from(shortfall).ok())
+                    .ok_or(MathError::Overflow)?;
+                if quote.parent < transfer_amount {
+                    return Err(PhoenixTxBuilderError::InsufficientParentCollateral {
+                        need: transfer_amount,
+                        have: quote.parent,
+                    });
+                }
+                // A transfer out of a parent holding a locked deposit adds a
+                // lock entry to the child, which fails without a free map slot.
+                let mut ixs = vec![
+                    create_realloc_trader_ix(
+                        sub_key.authority(),
+                        sub_key.authority(),
+                        sub_key.pda(),
+                    )
+                    .into(),
+                ];
+                ixs.extend(self.build_transfer_collateral_lots(
+                    sub_key.authority(),
+                    trader.key.pda(),
+                    sub_key.pda(),
+                    transfer_amount,
+                )?);
+                quote.child = target;
+                quote.parent -= transfer_amount;
+                Ok(ixs)
+            }
+            IsolatedCollateralFlow::Deposit { usdc_amount } => {
+                let ixs = self.build_deposit_funds_lots(
+                    sub_key.authority(),
+                    sub_key.pda(),
+                    *usdc_amount,
+                )?;
+                quote.child = quote
+                    .child
+                    .checked_add(i128::from(*usdc_amount))
+                    .ok_or(MathError::Overflow)?;
+                Ok(ixs)
+            }
+            IsolatedCollateralFlow::TransferSpotFromCrossMargin { token, amount } => self
+                .build_transfer_spot_collateral(
+                    sub_key.authority(),
+                    trader.key.pda(),
+                    sub_key.pda(),
+                    *token,
+                    *amount,
+                ),
+            IsolatedCollateralFlow::Combined(flows) => {
+                let mut ixs = Vec::new();
+                for flow in flows {
+                    ixs.extend(self.isolated_collateral_flow_ixs(trader, sub_key, flow, quote)?);
+                }
+                Ok(ixs)
+            }
+        }
     }
 
     /// Build an isolated margin market order (convenience method).
@@ -2350,7 +2423,7 @@ pub(crate) fn parse_metadata_pubkey_vec(
 
 #[cfg(test)]
 #[allow(deprecated)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use phoenix_rise_api::types::prelude::{
@@ -2366,7 +2439,7 @@ mod tests {
     use super::*;
     use crate::order_tickets::BracketLeg;
 
-    fn mock_exchange_keys() -> ExchangeKeysView {
+    pub(crate) fn mock_exchange_keys() -> ExchangeKeysView {
         let authorities = || AuthoritySetView {
             root_authority: Pubkey::new_unique().to_string(),
             risk_authority: Pubkey::new_unique().to_string(),
@@ -2388,7 +2461,7 @@ mod tests {
         }
     }
 
-    fn mock_market(symbol: &str) -> ExchangeMarketConfig {
+    pub(crate) fn mock_market(symbol: &str) -> ExchangeMarketConfig {
         ExchangeMarketConfig {
             symbol: symbol.to_string(),
             display_name: None,
@@ -2413,7 +2486,7 @@ mod tests {
         }
     }
 
-    fn mock_metadata(symbol: &str) -> PhoenixMetadata {
+    pub(crate) fn mock_metadata(symbol: &str) -> PhoenixMetadata {
         mock_metadata_with_keys(symbol, mock_exchange_keys())
     }
 

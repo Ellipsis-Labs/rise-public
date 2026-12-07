@@ -1,6 +1,6 @@
 //! Client-side types used by higher-level SDK clients.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use phoenix_rise_math::TraderPortfolioMargin;
 use phoenix_rise_types::market_state::Market;
@@ -68,6 +68,17 @@ pub enum PhoenixSubscription {
         subaccount_index: u8,
         market_symbols: Vec<String>,
     },
+    /// Subscribe to margin updates for every subaccount of one trader PDA:
+    /// the cross-margin subaccount `0` and all isolated subaccounts.
+    ///
+    /// Combines `traderState`, batched all-market `marketStatsV2`,
+    /// `spotCollateralStats` and `exchange`, and emits
+    /// [`PhoenixClientEvent::SubaccountMarginsUpdate`] whenever any of them
+    /// changes margin inputs.
+    AllSubaccountsMargin {
+        authority: Pubkey,
+        trader_pda_index: u8,
+    },
 }
 
 impl PhoenixSubscription {
@@ -90,6 +101,15 @@ impl PhoenixSubscription {
         }
     }
 
+    /// Create a margin subscription covering every cross and isolated
+    /// subaccount of a trader PDA.
+    pub fn all_subaccounts_margin(authority: Pubkey, trader_pda_index: u8) -> Self {
+        Self::AllSubaccountsMargin {
+            authority,
+            trader_pda_index,
+        }
+    }
+
     /// Create a batched market-stats subscription for all or selected markets.
     pub fn market_stats_v2(symbols: Option<Vec<String>>) -> Self {
         Self::Key(SubscriptionKey::market_stats_v2(symbols))
@@ -103,6 +123,8 @@ pub enum MarginTrigger {
     Trader(TraderStateServerMessage),
     /// Market stats update triggered recomputation.
     Market(MarketStatsUpdate),
+    /// Batched `marketStatsV2` update triggered recomputation.
+    MarketStatsV2(MarketStatsV2Update),
     /// Spot collateral configuration changed.
     SpotCollateralsUpdated,
 }
@@ -175,6 +197,18 @@ pub enum PhoenixClientEvent {
         metadata: PhoenixMetadata,
         prev_trader: Option<Trader>,
     },
+    /// Margin for every subaccount of a trader PDA, keyed by subaccount
+    /// index (`0` is cross margin, `1..=255` are isolated).
+    ///
+    /// A subaccount whose margin cannot be computed yet, for example because
+    /// a position's market has no price, is omitted from `margins`.
+    SubaccountMarginsUpdate {
+        trader_key: SubscriptionKey,
+        trigger: MarginTrigger,
+        margins: BTreeMap<u8, TraderPortfolioMargin>,
+        trader: Trader,
+        metadata: PhoenixMetadata,
+    },
 }
 
 /// Internal command channel messages for higher-level clients.
@@ -235,6 +269,12 @@ pub struct RuntimeState {
 }
 
 impl RuntimeState {
+    pub(crate) fn anchor_trader_funding(&mut self) {
+        for trader in self.traders.values_mut() {
+            trader.anchor_funding(&self.metadata);
+        }
+    }
+
     /// Create a new runtime state with initialized metadata.
     pub fn new(metadata: PhoenixMetadata) -> Self {
         Self {

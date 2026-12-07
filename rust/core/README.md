@@ -32,6 +32,49 @@ See the [snapshot example](../sdk/examples/fetch_spline_state.rs) and
 [spline onboarding guide](../docs/spline-onboarding.md) for usage, commitment
 selection, and the RPC account-count limit.
 
+## Multicollateral
+
+`PhoenixTxBuilder` builds native SOL and SPL spot collateral flows:
+
+- Deposits: `build_deposit_native_sol(...)`, `build_deposit_spot(...)`
+- Withdrawals: `build_withdraw_native_sol(...)`, `build_withdraw_spot(...)`
+  (`AllExcess`, `WithExcess` or `WithoutExcess`; SPL withdrawals can charge
+  the withdrawal fee)
+- `build_sweep_excess_collateral(...)`: sync, then withdraw what the caps left
+  uncounted
+- Cross to isolated: `build_transfer_spot_collateral(...)`; isolated to cross:
+  `build_transfer_spot_collateral_child_to_parent(...)`
+- `build_close_and_sweep_isolated_subaccount(...)`: cancel orders, close
+  positions, and return USDC, native SOL and SPL collateral to the parent
+
+`IsolatedCollateralFlow::TransferSpotFromCrossMargin` and
+`IsolatedCollateralFlow::Combined` fund isolated orders with spot collateral:
+
+```rust,ignore
+let ixs = builder.build_isolated_limit_order(
+    &trader,
+    "SOL",
+    Side::Bid,
+    price,
+    num_base_lots,
+    Some(IsolatedCollateralFlow::Combined(vec![
+        IsolatedCollateralFlow::TransferFromCrossMargin { collateral: 50_000_000 },
+        IsolatedCollateralFlow::TransferSpotFromCrossMargin {
+            token: SpotCollateralToken::NativeSol,
+            amount: 250_000_000,
+        },
+    ])),
+    false,
+)?;
+```
+
+For margin without the `exchange` websocket channel,
+`spot_collateral_sources_from_on_chain(...)` reads spot collateral parameters,
+SPL mints and oracle slots from the global configuration and perp asset map
+for `PhoenixMetadata::set_spot_collateral_sources(...)`, and
+`TraderSnapshot::to_trader_portfolio(...)` turns an on-chain snapshot into a
+margin portfolio. See `sdk/examples/multicollateral_rpc_hybrid.rs`.
+
 ## Transaction errors
 
 `phoenix_rise::core::transaction_errors::parse_transaction_error` combines the

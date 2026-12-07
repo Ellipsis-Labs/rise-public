@@ -20,6 +20,7 @@ mod bracket_pricing;
 #[cfg(feature = "events")]
 pub mod events;
 mod hawkeye_client;
+mod onchain_margin;
 mod order_tickets;
 mod trader_snapshot;
 pub mod transaction_errors;
@@ -29,6 +30,10 @@ pub use account_client::{
     AccountDataFetcher, FetchedAccount, PhoenixAccountClient, PhoenixAccountClientError,
 };
 pub use hawkeye_client::{HawkeyeSimulation, PhoenixHawkeyeClient, PhoenixHawkeyeClientError};
+pub use onchain_margin::{
+    perp_symbol_resolver, spot_collateral_params_from_on_chain,
+    spot_collateral_sources_from_on_chain,
+};
 pub use order_tickets::{
     BracketLeg, BracketLegExecution, BracketLegOrders, BracketLegSize, BracketLegTicket,
     ConditionalOrdersAccountMode, DEFAULT_BRACKET_LEG_SLIPPAGE_BPS, LimitOrderTicket,
@@ -36,9 +41,9 @@ pub use order_tickets::{
 };
 pub use phoenix_rise_api::{
     CROSS_MARGIN_SUBACCOUNT_IDX, ExchangeKeysView, ExchangeMarketConfig, ExchangeView,
-    PhoenixMetadata, Trader, TraderKey, types,
+    PhoenixMetadata, SpotCollateralSource, SpotCollateralSources, Trader, TraderKey, types,
 };
 pub use trader_snapshot::{
     AccountSnapshotFetcher, FetchedAccountSnapshot, TraderSnapshot, TraderSnapshotError,
 };
-pub use tx_builder::{PhoenixTxBuilder, PhoenixTxBuilderError};
+pub use tx_builder::{PhoenixTxBuilder, PhoenixTxBuilderError, SpotSweepOptions};

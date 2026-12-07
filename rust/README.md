@@ -185,6 +185,9 @@ runtime.
 - Reconnects websocket subscriptions automatically
 - Exposes `subscribe(...)` over `PhoenixSubscription`
 - Emits typed `PhoenixClientEvent` updates
+- `PhoenixSubscription::all_subaccounts_margin(authority, pda_index)` tracks
+  margin for every cross (`0`) and isolated (`1..=255`) subaccount of a trader
+  PDA from one subscription, emitting `SubaccountMarginsUpdate`
 
 ### `PhoenixTxBuilder`
 
@@ -201,7 +204,95 @@ server-assisted order helpers).
   `build_deposit_funds(...)`, `build_withdraw_funds(...)`,
   `build_transfer_collateral(...)`, `build_sync_parent_to_child(...)`
 - Isolated helpers: `build_isolated_market_order(...)`,
-  `build_isolated_limit_order(...)`
+  `build_isolated_limit_order(...)`; `IsolatedCollateralFlow` funds the
+  isolated subaccount with USDC, native SOL or SPL collateral (or a
+  `Combined` mix) in the same transaction
+- Spot collateral (native SOL and SPL): `build_deposit_native_sol(...)`,
+  `build_deposit_spot(...)`, `build_withdraw_native_sol(...)`,
+  `build_withdraw_spot(...)`, `build_sweep_excess_collateral(...)`,
+  `build_transfer_spot_collateral(...)`,
+  `build_transfer_spot_collateral_child_to_parent(...)`, and
+  `build_close_and_sweep_isolated_subaccount(...)`; the `_with_options`
+  variants take `SpotSweepOptions`
+
+## Multicollateral
+
+Collateral can be held in USDC, native SOL, and SPL spot assets. Spot
+collateral is valued at the pricing perp market's index price (or the asset's
+own oracle price) and haircut along a balance-dependent discount curve.
+
+Margin needs four inputs. Either subscribe to all four websocket channels, or
+replace `exchange` with RPC reads:
+
+| Input                                               | Websocket (recommended) | RPC hybrid                                                                             |
+| --------------------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------- |
+| Market configs                                      | `exchange`              | `GET /exchange`                                                                        |
+| Spot collateral risk parameters                     | `exchange`              | global configuration + perp asset map via `spot_collateral_sources_from_on_chain(...)` |
+| Global balances, standalone spot prices             | `spotCollateralStats`   | `spotCollateralStats` (optional) or periodic RPC reads                                 |
+| Perp mark and index prices                          | `marketStatsV2`         | `marketStatsV2` (required)                                                             |
+| Balances, positions and orders for every subaccount | `traderState`           | `traderState` (required)                                                               |
+
+`PhoenixClient` with `PhoenixSubscription::all_subaccounts_margin(...)` wires
+the websocket option end to end. To wire it yourself, build `PhoenixMetadata`
+with `PhoenixMetadata::from_exchange_snapshot(...)` and feed it
+`apply_exchange_message(...)`, `apply_market_stats_v2(...)` and
+`apply_spot_collateral_stats(...)`.
+
+Spot deposits are credited by a sync that clamps to the per-trader and
+exchange-wide caps; the rest stays as uncounted excess. Size deposits with
+`phoenix_rise::math::spot_collateral_headroom(...)` and report credit with
+`attributed_spot_deposit(...)`. `TraderPortfolioMargin::max_withdrawable_spot_collateral(...)`
+bounds spot withdrawals by margin, and `project_collateral_swap(...)` with
+`is_collateral_swap_allowed(...)` checks a swap before signing.
+
+| Example                                  | What it shows                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| `multicollateral_margin_live.rs`         | Live cross and isolated margin, discounts, max withdrawable spot, liquidation prices |
+| `multicollateral_rpc_hybrid.rs`          | Spot parameters from RPC plus `traderState` and `marketStatsV2`                      |
+| `deposit_and_sweep_collateral.rs`        | Cap headroom, SOL/SPL deposits, sync and excess sweep                                |
+| `isolated_subaccount_multicollateral.rs` | Fund an isolated order with SOL/SPL, inspect margin, close and sweep back, withdraw  |
+| `swap_collateral.rs`                     | Swap between USDC, SOL and SPL with a pre-flight margin check                        |
+| `collateral_history_v2.rs`               | Accepted collateral, paginated mixed history, lifetime totals                        |
+
+### Isolated flows with or without Flight builder fees
+
+`build_isolated_limit_order`, `build_isolated_market_order` and
+`build_close_and_sweep_isolated_subaccount` return native Phoenix instructions,
+so by default no builder fee is charged. To charge a Flight builder fee, map
+[`PhoenixFlightClient::try_wrap_order_instruction`](#phoenixflightclient) over
+the bundle. It wraps only the order placements (the opening order and the
+reduce-only closing market orders); collateral transfers, reallocs, cancels and
+sweeps pass through unchanged.
+
+```rust
+let close = builder
+    .build_close_and_sweep_isolated_subaccount(&trader, subaccount_index, true)?
+    .into_iter()
+    .map(|ix| flight.try_wrap_order_instruction(ix, authority, false))
+    .collect::<Result<Vec<_>, _>>()?;
+```
+
+`isolated_subaccount_multicollateral.rs` does this when
+`FLIGHT_BUILDER_AUTHORITY` is set.
+
+Spot sweeps are silent no-ops while the child's USDC balance is negative, for
+example after funding settles against it.
+`build_close_and_sweep_isolated_subaccount_with_options` with
+`SpotSweepOptions::default().with_cover_quote_debt_from_parent(true)` moves
+that debt from the parent to the child before the spot sweeps, and fails with
+`PhoenixTxBuilderError::InsufficientParentCollateral` when the parent snapshot
+cannot cover it:
+
+```rust
+use phoenix_rise::core::SpotSweepOptions;
+
+let close = builder.build_close_and_sweep_isolated_subaccount_with_options(
+    &trader,
+    subaccount_index,
+    true,
+    SpotSweepOptions::default().with_cover_quote_debt_from_parent(true),
+)?;
+```
 
 ### `PhoenixFlightClient`
 
@@ -288,6 +379,9 @@ using the builder's registered fee.
 - Price and lot conversions: `market_math.rs`, `price.rs`
 - Margin and risk: `margin.rs`, `margin_calc.rs`, `risk.rs`, `leverage_tiers.rs`
 - Portfolio state: `portfolio.rs`, `trader_position.rs`, `limit_order_state.rs`
+- Spot collateral: `spot_collateral.rs` (valuation, max withdrawable),
+  `spot_collateral_caps.rs` (headroom, sync deltas, deposit attribution),
+  `collateral_swap.rs` (swap projection and margin check)
 - Quantity wrappers: `quantities/`
 
 ### `types/src/`
@@ -314,7 +408,10 @@ using the builder's registered fee.
 ### `core/src/`
 
 - `account_client.rs`: fetcher trait and account-data decoding client
-- `tx_builder.rs`: metadata-backed transaction builder
+- `tx_builder.rs`: metadata-backed transaction builder;
+  `tx_builder/spot_collateral.rs` holds the native SOL and SPL collateral flows
+- `onchain_margin.rs`: spot collateral parameters and margin portfolios from
+  on-chain accounts
 - `order_tickets.rs`: typed tickets consumed by `PhoenixTxBuilder`
 - `hawkeye_client.rs`: Hawkeye simulation helpers
 
@@ -364,6 +461,10 @@ Reference examples in `rust/sdk/examples/`:
   `isolated_market_order_server.rs`
 - Broader reference flows: `phoenix_client.rs`, `market_maker.rs`,
   `compute_trader_margin.rs`, `fetch_on_chain_accounts.rs`
+- Multicollateral: `multicollateral_margin_live.rs`,
+  `multicollateral_rpc_hybrid.rs`, `deposit_and_sweep_collateral.rs`,
+  `isolated_subaccount_multicollateral.rs`, `swap_collateral.rs`,
+  `collateral_history_v2.rs` (see [Multicollateral](#multicollateral))
 
 ## Solana Dependency Compatibility
 

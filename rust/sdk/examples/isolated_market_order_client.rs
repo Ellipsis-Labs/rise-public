@@ -230,6 +230,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         MarginTrigger::SpotCollateralsUpdated => {
                             println!("[margin {:>3}] spot collateral trigger", margin_updates);
                         }
+                        MarginTrigger::MarketStatsV2(update) => {
+                            println!("[margin {:>3}] marketStatsV2 trigger ({} markets)", margin_updates, update.stats.len());
+                        }
                     }
 
                     if let Some(ref m) = margin {
