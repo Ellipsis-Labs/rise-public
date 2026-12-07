@@ -91,10 +91,46 @@ export const DISCRIMINANTS: DiscriminantMap = {
   PLACE_LIMIT_ORDER_WITH_CONDITIONALS: sha2_const(
     "global:place_limit_order_with_conditionals"
   ),
+  EXECUTE_CONDITIONAL_ORDERS: sha2_const("global:execute_conditional_orders"),
+  PING_CONDITIONAL_ORDERS: sha2_const("global:ping_conditional_orders"),
   UPDATE_TRADER_STATE: sha2_const("global:update_trader_state"),
+  REBIRTH: sha2_const("global:rebirth"),
+  ADD_MARKET: sha2_const("global:add_market"),
+  CHANGE_MARKET_STATUS: sha2_const("global:change_market_status"),
+  UPDATE_MARKET_FEES: sha2_const("global:update_market_fees"),
+  UPDATE_PERP_LEVERAGE_TIERS: sha2_const("global:update_perp_leverage_tiers"),
+  UPDATE_PERP_ISOLATED_ONLY: sha2_const("global:update_perp_isolated_only"),
+  UPDATE_PERP_OPEN_INTEREST_CAP: sha2_const(
+    "global:update_perp_open_interest_cap"
+  ),
+  UPDATE_PERP_RISK_FACTORS: sha2_const("global:update_perp_risk_factors"),
+  UPDATE_PERP_MARK_PRICE_PARAMETERS: sha2_const(
+    "global:update_perp_mark_price_parameters"
+  ),
+  UPDATE_WITHDRAW_PARAMETERS: sha2_const("global:update_withdraw_parameters"),
+  UPDATE_WITHDRAW_RATE_LIMITS: sha2_const("global:update_withdraw_rate_limits"),
+  UPDATE_TRADER_FEES: sha2_const("global:update_trader_fees"),
+  REVOKE_PERMISSION: sha2_const("global:revoke_permission"),
+  UPDATE_COMMODITY_MARKET_STATE: sha2_const(
+    "global:update_commodity_market_state"
+  ),
+  FORCE_CANCEL_AFTER_HOURS: sha2_const("global:force_cancel_after_hours"),
+  UPDATE_ORACLE_PRICES_WITH_ORDERING: sha2_const(
+    "global:update_oracle_prices_with_ordering"
+  ),
+  ENABLE_FEATURE: sha2_const("global:enable_feature"),
+  CONFIGURE_NATIVE_SOL: sha2_const("global:configure_native_sol"),
+  ACTIVATE_NATIVE_SOL: sha2_const("global:activate_native_sol"),
+  ADD_SPOT_COLLATERAL: sha2_const("global:add_spot_collateral"),
+  CHANGE_SPOT_ASSET_PARAMS: sha2_const("global:change_spot_asset_params"),
+  CONFIGURE_SPOT_COLLATERAL: sha2_const("global:configure_spot_collateral"),
+  SET_SPOT_ASSET_PRICE: sha2_const("global:set_spot_asset_price"),
+  LOG: sha2_const("global:log"),
+  LOG_EVENT_LENGTHS: sha2_const("global:log_event_lengths"),
 };
 
 export const EMBER_DISCRIMINANTS: DiscriminantMap = {
+  INIT: sha2_const("global:init"),
   DEPOSIT: sha2_const("global:deposit"),
   WITHDRAW: sha2_const("global:withdraw"),
 };

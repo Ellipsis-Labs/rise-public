@@ -124,6 +124,67 @@ export const getPhoenixTraderSubaccountAddress = async (
   return pda as TraderAddress;
 };
 
+/**
+ * Derives a trader PDA for an authority, PDA index, and subaccount index.
+ *
+ * Seeds: `["trader", authority, &[pdaIndex, subaccountIndex]]`.
+ */
+export const getPhoenixTraderAddress = async (
+  authority: Authority,
+  pdaIndex: number = 0,
+  subaccountIndex: number = 0,
+  phoenixProgramAddress: PhoenixProgramAddress = getPhoenixProgramAddress()
+): Promise<TraderAddress> =>
+  getPhoenixTraderSubaccountAddress({
+    authority,
+    traderPdaIndex: pdaIndex,
+    subaccountIndex,
+    phoenixProgramAddress,
+  });
+
+const encodeArenaIndex = (index: number): Uint8Array => {
+  if (!Number.isInteger(index) || index < 0 || index > 0xffff) {
+    throw new RangeError(
+      `Arena index must be an integer between 0 and 65535, got ${index}`
+    );
+  }
+  const indexBytes = new Uint8Array(2);
+  new DataView(indexBytes.buffer).setUint16(0, index, true);
+  return indexBytes;
+};
+
+/**
+ * Derives a global trader index account. Index zero is the header account;
+ * subsequent indices identify overflow arenas.
+ */
+export const getPhoenixGlobalTraderIndexAddress = async (
+  index: number = 0,
+  phoenixProgramAddress: PhoenixProgramAddress = getPhoenixProgramAddress()
+): Promise<Address> => {
+  const indexBytes = encodeArenaIndex(index);
+  const [pda] = await getProgramDerivedAddress({
+    programAddress: phoenixProgramAddress,
+    seeds: ["global_trader_index", indexBytes],
+  });
+  return pda;
+};
+
+/**
+ * Derives an active trader buffer account. Index zero is the header account;
+ * subsequent indices identify overflow arenas.
+ */
+export const getPhoenixActiveTraderBufferAddress = async (
+  index: number = 0,
+  phoenixProgramAddress: PhoenixProgramAddress = getPhoenixProgramAddress()
+): Promise<Address> => {
+  const indexBytes = encodeArenaIndex(index);
+  const [pda] = await getProgramDerivedAddress({
+    programAddress: phoenixProgramAddress,
+    seeds: ["active_trader_buffer", indexBytes],
+  });
+  return pda;
+};
+
 /** Derives the standard SPL associated token account for any owner. */
 export const getAssociatedTokenAccountAddress = async (
   owner: Address,

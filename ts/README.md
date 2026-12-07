@@ -140,6 +140,10 @@ second argument for nonterminal errors. `onServerError` reports both kinds.
 - `src/flight/`: Flight account fetchers, proxy-instruction helpers,
   register-builder/update-fee builders, fee-collector derivation, and the
   routing guide in `src/flight/README.md`
+- `src/litesvm/`: Node-only LiteSVM localnet harness exported from
+  `@ellipsis-labs/rise/litesvm` (configurable exchanges, trading, collateral,
+  conditional orders, RWA sessions, and Hawkeye margin parity; see
+  `src/litesvm/README.md`)
 - `src/ws/`: WebSocket transport, built-in adapters, and custom subscription
   registration
 - `src/market-data/`, `src/orderbooks/`, `src/trader-state/`: live stores for

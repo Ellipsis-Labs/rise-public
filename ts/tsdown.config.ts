@@ -17,4 +17,12 @@ export default defineConfig([
       },
     },
   },
+  {
+    entry: { index: "./src/litesvm/index.ts" },
+    outDir: "dist/litesvm",
+    platform: "node",
+    fixedExtension: false,
+    dts: { oxc: true },
+    external: ["litesvm"],
+  },
 ]);

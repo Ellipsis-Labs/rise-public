@@ -51,6 +51,7 @@ export {
   type Mint,
 } from "./Mint";
 export {
+  ORDERBOOK_ACCOUNT_LEN,
   decodeOrderbook,
   getOrderbookDecoder,
   type Orderbook,
@@ -62,6 +63,7 @@ export {
   type OrderbookHeader,
 } from "./OrderbookHeader";
 export {
+  PERP_ASSET_MAP_ACCOUNT_LEN,
   fetchPerpAssetMap,
   decodePerpAssetMap,
   getPerpAssetMapDecoder,
@@ -112,6 +114,7 @@ export {
   type Trader,
 } from "./Trader";
 export {
+  WITHDRAW_QUEUE_ACCOUNT_LEN,
   fetchWithdrawQueueHeader,
   decodeWithdrawQueueHeader,
   getWithdrawQueueHeaderDecoder,

@@ -3,6 +3,27 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.13.1 - 2026-12-07
+
+Source Phoenix commit: `4de7100e9dcdb2a87b517853a415bbd91a7ae020`
+
+### Summary
+
+- Adds a Node-only `@ellipsis-labs/rise/litesvm` subpath with a LiteSVM localnet harness for integration tests. It includes configurable exchange builders (`SdkLocalnetContext.builder`, `SdkLocalnetBuilder`), trading, delegation, multi-collateral, Flight, conditional-order and RWA after-hours helpers, and event decoding.
+- Adds exchange administration instruction builders. These are `ExchangeAdminBuilder`, `ExchangeConfigBuilder`, `MarketConfigBuilder`, the equity and oil market config helpers, and the validation helpers and `ConfigError`. They also add `buildExecuteConditionalOrdersIx` and `buildPingConditionalOrdersIx` for conditional-order keepers.
+- Adds PDA helpers `getPhoenixTraderAddress`, `getPhoenixGlobalTraderIndexAddress` and `getPhoenixActiveTraderBufferAddress`. Adds account size constants `ORDERBOOK_ACCOUNT_LEN`, `PERP_ASSET_MAP_ACCOUNT_LEN` and `WITHDRAW_QUEUE_ACCOUNT_LEN`.
+- Extends `DISCRIMINANTS` with admin, conditional-order, spot-collateral and log instructions, and adds `EMBER_DISCRIMINANTS.INIT`.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- The new `./litesvm` entry requires the optional peer dependency `litesvm` (`^1.4.0`). Install it as a dev dependency in your test project. Don't import the entry from browser or React Native code.
+- The harness loads local SBF program artifacts. Locate them with `findSdkLocalnetProgramPaths()`, the `RISE_SDK_LOCALNET_*_SO` environment variables, or `mise build-sbf`. Cached mainnet BPF mode (`PHOENIX_MAINNET_BPF_PROGRAMS`) is not supported.
+- The root entry's runtime and bundling behavior is unchanged. The `litesvm` entry is built as a separate Node bundle with `litesvm` marked external.
+
 ## v0.13.0 - 2026-12-04
 
 Source Phoenix commit: `3df2f9d9c5a028de2688d15b9d92b54d1dd702b1`

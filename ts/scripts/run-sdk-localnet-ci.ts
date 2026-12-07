@@ -67,6 +67,51 @@ const targets: readonly Target[] = [
     expectedPassed: 1,
     fullTestName: `${FLOW_SUITE} ${name}`,
   })),
+  {
+    file: "tests/litesvm-configuration.test.ts",
+    label: "LiteSVM configurable exchange configuration",
+    expectedPassed: 1,
+  },
+  {
+    file: "tests/litesvm-default-exchange.test.ts",
+    label: "LiteSVM default exchange and liquidity",
+    expectedPassed: 3,
+  },
+  {
+    file: "tests/litesvm-trading.test.ts",
+    label: "LiteSVM trading, delegation, and Flight",
+    expectedPassed: 2,
+  },
+  {
+    file: "tests/litesvm-collateral.test.ts",
+    label: "LiteSVM multi-collateral helpers",
+    expectedPassed: 1,
+  },
+  {
+    file: "tests/litesvm-flight.test.ts",
+    label: "LiteSVM Flight setup and fee-cap enforcement",
+    expectedPassed: 1,
+  },
+  {
+    file: "tests/litesvm-permissions.test.ts",
+    label: "LiteSVM permission lifecycle",
+    expectedPassed: 1,
+  },
+  {
+    file: "tests/litesvm-conditional-orders.test.ts",
+    label: "LiteSVM conditional-order keeper helpers",
+    expectedPassed: 3,
+  },
+  {
+    file: "tests/litesvm-scenarios.test.ts",
+    label: "LiteSVM RWA commodity scenarios",
+    expectedPassed: 1,
+  },
+  {
+    file: "tests/litesvm-margin-parity.test.ts",
+    label: "LiteSVM offline margin parity with Hawkeye",
+    expectedPassed: 3,
+  },
 ];
 
 const baseArgs = [
