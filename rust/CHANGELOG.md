@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.19.0 - 2026-12-07
+
+Source Phoenix commit: `6a6a29fbefa64b886db4234e312963b2e24ff8cd`
+
+### Summary
+
+- Rust `types` adds `TwapCompletionEvent` (event ID, TWAP account, order sequence number, cumulative `base_lots_filled` and `quote_cash_flow_lots` as decimal strings). It is re-exported from the prelude.
+- `TwapSnapshot` gains a `completed_events` field for live WebSocket completions, which are emitted after the final child order executes. The field defaults to empty and is omitted from serialization when empty.
+- `TwapOrderSnapshot` gains optional `slot_submitted`, `start_unix_timestamp`, and `last_valid_slot_exact` fields. `last_valid_slot_exact` is the exact decimal string form of `last_valid_slot`. Each field is omitted from serialization when `None`.
+- `PlaceTwapOrderRequest` gains an optional `position_authority` field, which supports delegated TWAP order placement.
+- All Rise crates (`accounts`, `api`, `cli`, `core`, `events`, `ix`, `litesvm-test`, `math`, `sdk`, `types`) move to the shared `0.19.0` version.
+
+### Breaking Changes
+
+- `PlaceTwapOrderRequest`, `TwapSnapshot`, and `TwapOrderSnapshot` are public structs with all-public fields. The new fields (`position_authority`, `completed_events`, `slot_submitted`, `start_unix_timestamp`, `last_valid_slot_exact`) break any code that builds these structs with a struct literal and no `..` base expression. Downstream code that builds them must set the new fields.
+
+### Consumer Notes
+
+- Set `position_authority: None` to keep the previous request behavior. Set it to `Some(address)` to place a TWAP order on behalf of a position authority.
+- The new `TwapOrderSnapshot` fields are optional on the wire. They are only populated when the server sends them. Handle `None` for each.
+- `last_valid_slot_exact` carries the same value as `last_valid_slot`, as a decimal string. Prefer it where integer precision could be lost, for example in JavaScript-based consumers.
+- To track live TWAP completions, read `TwapSnapshot::completed_events`. Parse `base_lots_filled` and `quote_cash_flow_lots` from their decimal strings. `quote_cash_flow_lots` is the quote paid on buys or received on sells, including the effect of taker fees.
+
 ## v0.18.0 - 2026-12-07
 
 Source Phoenix commit: `ec778a0b611fb0172d782dec1017a0d57fc292a8`

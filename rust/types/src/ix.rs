@@ -34,6 +34,8 @@ pub enum TwapMarginType {
 #[serde(rename_all = "camelCase")]
 pub struct PlaceTwapOrderRequest {
     pub authority: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position_authority: Option<String>,
     pub symbol: String,
     pub side: String,
     #[serde(default, alias = "pdaIndex")]

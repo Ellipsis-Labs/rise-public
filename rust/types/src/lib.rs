@@ -173,7 +173,8 @@ pub mod prelude {
         TradeType, TradesMessage, TradesSubscriptionRequest,
     };
     pub use super::twap::{
-        TwapAccountSnapshot, TwapOrderSnapshot, TwapOrdersQueryParams, TwapSnapshot,
+        TwapAccountSnapshot, TwapCompletionEvent, TwapOrderSnapshot, TwapOrdersQueryParams,
+        TwapSnapshot,
     };
     pub use super::ws::{
         AllMidsData, CandlesSubscriptionRequest, ClientMessage, ErrorMessage,
