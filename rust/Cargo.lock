@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2946,7 +2946,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-accounts"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "borsh",
  "bs58",
@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-api"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3001,12 +3001,13 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-opentelemetry",
+ "tracing-subscriber",
  "url",
 ]
 
 [[package]]
 name = "phoenix-rise-cli"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -3034,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-core"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "base64 0.22.1",
  "borsh",
@@ -3062,7 +3063,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-events"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "borsh",
  "five8",
@@ -3075,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-ix"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -3093,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-litesvm-test"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "base64 0.22.1",
  "borsh",
@@ -3122,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-math"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -3140,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-rise-types"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "chrono",
  "phoenix-rise-math",
@@ -3854,9 +3855,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

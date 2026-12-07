@@ -45,6 +45,34 @@ methods are unchanged. Live `OrderHistoryDelta` rows retain optional
 `parent_order_id` and `parent_order_type` fields; struct-literal callers must
 initialize them (usually `None`).
 
+### Multicollateral Margin
+
+`PhoenixSubscription::all_subaccounts_margin(authority, pda_index)` subscribes
+to `traderState`, all-market `marketStatsV2`, `spotCollateralStats` and
+`exchange`, and emits `PhoenixClientEvent::SubaccountMarginsUpdate` with a
+`TraderPortfolioMargin` for every cross and isolated subaccount it can value.
+
+To drive the same inputs from your own streams, build metadata with
+`PhoenixMetadata::from_exchange_snapshot(...)` and apply
+`apply_exchange_message(...)`, `apply_market_stats_v2(...)` and
+`apply_spot_collateral_stats(...)`. `set_spot_collateral_sources(...)` (or
+`set_spot_collateral_params(...)`) accepts parameters read from on-chain
+accounts instead; `apply_exchange_message(...)` also keeps markets added,
+updated or deleted after bootstrap in sync.
+`PhoenixExchangeCacheStore::apply_spot_collateral_stats(...)` patches cached
+global balances and standalone oracle prices.
+
+### Collateral History V2
+
+`collateral().get_all_user_collateral_history_v2(...)` and
+`get_all_trader_collateral_history_v2(...)` follow `next_cursor` until the last
+page or an optional event cap, waiting 100 ms plus up to 50 ms of jitter
+between pages. The `*_with_options` variants take a
+`CollateralHistoryPaginationOptions` to change or disable that pacing.
+`CollateralEventV2::category_kind()` returns a
+typed `CollateralEventCategory`, with `Unknown` for categories newer than the
+SDK. See `sdk/examples/collateral_history_v2.rs`.
+
 ## Crate Links
 
 [`phoenix-rise`](../sdk/README.md) | [`phoenix-rise-types`](../types/README.md)

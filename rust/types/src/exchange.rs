@@ -372,6 +372,9 @@ impl CollateralAssetMetadata {
                         )
                     })?,
             },
+            // A zero stale threshold disables the oracle: the program values
+            // the asset at nothing, whatever price it stores.
+            (None, Some(oracle)) if oracle.is_disabled() => return Ok(None),
             (None, Some(oracle)) => SpotCollateralPricing::Oracle(SpotPrice {
                 ticks: Ticks::new(oracle.ticks.into_inner()),
                 tick_size: QuoteLotsPerBaseLotPerTick::new(oracle.tick_size.into_inner()),
@@ -447,6 +450,13 @@ impl SpotOraclePriceView {
         let tick_size = self.tick_size.into_inner() as f64;
         ticks * tick_size * 10f64.powi(i32::from(self.base_lot_decimals)) / 1_000_000.0
     }
+
+    /// Whether the stale threshold is explicitly zero, which disables this
+    /// oracle price. An absent threshold is unknown, not disabled.
+    pub fn is_disabled(&self) -> bool {
+        self.stale_threshold_slots
+            .is_some_and(|threshold| threshold.into_inner() == 0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -515,6 +525,36 @@ impl From<ExchangeResponse> for ExchangeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A zero stale threshold used to leave the stored price counting toward
+    /// margin although the program values the asset at nothing.
+    #[test]
+    fn zero_stale_threshold_disables_a_standalone_oracle_price() {
+        let asset = |stale_threshold_slots: Option<u64>| -> CollateralAssetMetadata {
+            serde_json::from_value(serde_json::json!({
+                "assetIndex": 0xFFFE_0003_u32,
+                "symbol": "JUP",
+                "decimals": 6,
+                "spot": {
+                    "isActive": true,
+                    "maxPerTraderBalance": 10, "maxGlobalBalance": 20,
+                    "currGlobalBalance": 3, "minMarginDiscountBps": 500,
+                    "maxMarginDiscountBps": 1000, "maxLiquidationDiscountBps": 0,
+                    "minLiquidationSlippageBps": 0, "maxLiquidationSize": 5,
+                    "oraclePrice": {
+                        "ticks": 1234, "tickSize": 1, "baseLotDecimals": 2,
+                        "staleThresholdSlots": stale_threshold_slots,
+                    },
+                },
+            }))
+            .unwrap()
+        };
+        assert_eq!(asset(Some(0)).margin_params(|_| None).unwrap(), None);
+        for threshold in [None, Some(150)] {
+            let params = asset(threshold).margin_params(|_| None).unwrap().unwrap();
+            assert!(matches!(params.pricing, SpotCollateralPricing::Oracle(_)));
+        }
+    }
 
     #[test]
     fn exchange_status_defaults_missing_withdrawals_available_to_true() {

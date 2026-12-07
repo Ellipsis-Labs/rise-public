@@ -88,10 +88,25 @@ pub enum StopLossOrderKind {
     Limit = 1,
 }
 
+/// A non-quote (spot) collateral asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SpotCollateralToken {
+    /// Native SOL, held as lamports in the trader account.
+    NativeSol,
+    /// An SPL token, held in the trader wallet PDA's associated token account
+    /// for `mint`.
+    Spl {
+        #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::pubkey"))]
+        mint: Pubkey,
+    },
+}
+
 /// How to fund an isolated subaccount before placing an order.
 ///
-/// Collateral amounts are in **quote lots** (native USDC base units,
-/// i.e. 1 USDC = 1 000 000 quote lots).
+/// USDC amounts are in **quote lots** (native USDC base units, i.e. 1 USDC =
+/// 1 000 000 quote lots). Spot amounts are in the asset's native units
+/// (lamports for native SOL).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum IsolatedCollateralFlow {
@@ -100,6 +115,14 @@ pub enum IsolatedCollateralFlow {
     TransferFromCrossMargin { collateral: u64 },
     /// Deposit fresh USDC directly into the isolated subaccount.
     Deposit { usdc_amount: u64 },
+    /// Transfer `amount` of a spot collateral asset from the cross-margin
+    /// subaccount into the isolated subaccount.
+    TransferSpotFromCrossMargin {
+        token: SpotCollateralToken,
+        amount: u64,
+    },
+    /// Apply several flows in order, for example USDC plus native SOL.
+    Combined(Vec<IsolatedCollateralFlow>),
 }
 
 /// Account metadata for Solana instructions.

@@ -71,8 +71,8 @@ pub mod prelude {
         Timeframe,
     };
     pub use super::collateral::{
-        CollateralAssetTotals, CollateralEventV2, CollateralFlowTotal, CollateralHistoryV2Response,
-        CollateralTotalsResponse,
+        CollateralAssetTotals, CollateralEventCategory, CollateralEventV2, CollateralFlowTotal,
+        CollateralHistoryV2Response, CollateralTotalsResponse,
     };
     pub use super::core::{Decimal, PaginatedResponse, Price, Side};
     pub use super::exchange::{

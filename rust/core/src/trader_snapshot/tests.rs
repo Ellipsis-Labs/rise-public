@@ -393,3 +393,77 @@ fn snapshot_does_not_chunk_requests_beyond_transport_limit() {
         })
     ));
 }
+
+/// The RPC path must join positions to markets by perp asset id, carry the
+/// unconsumed lock, and value only spot assets with known parameters.
+#[test]
+fn snapshot_builds_a_margin_portfolio_joined_through_metadata() {
+    use phoenix_rise_api::types::prelude::ExchangeView;
+    use phoenix_rise_math::{
+        BasisPoints, QuoteLotsPerBaseLotPerTick, SpotCollateralParams, SpotCollateralPricing,
+        SpotPrice, Ticks,
+    };
+
+    use crate::tx_builder::tests::{mock_exchange_keys, mock_market};
+
+    let fixture = Fixture::new(false);
+    let client = fixture.client(fixture.discovery(), fixture.snapshot());
+    let snapshot = client
+        .fetch_trader_snapshot_for_program(&fixture.trader, &fixture.program)
+        .unwrap();
+
+    let mut market = mock_market("SOL");
+    market.asset_id = 42;
+    let mut metadata = crate::PhoenixMetadata::new(ExchangeView {
+        keys: mock_exchange_keys(),
+        markets: [("SOL".to_string(), market)].into_iter().collect(),
+    });
+    metadata.set_spot_collateral_params(vec![SpotCollateralParams {
+        asset_index: NATIVE_SOL_ASSET_INDEX,
+        symbol: "SOL".to_string(),
+        pricing: SpotCollateralPricing::Oracle(SpotPrice {
+            ticks: Ticks::new(150),
+            tick_size: QuoteLotsPerBaseLotPerTick::new(1),
+            base_lot_decimals: 0,
+        }),
+        decimals: 9,
+        max_per_trader_balance: 1_000,
+        max_global_balance: 1_000,
+        curr_global_balance: 0,
+        min_margin_discount: BasisPoints::new(0),
+        max_margin_discount: BasisPoints::new(0),
+    }]);
+
+    let portfolio = snapshot.to_trader_portfolio(&metadata);
+    assert_eq!(portfolio.quote_lot_collateral.as_inner(), 111);
+    assert_eq!(portfolio.locked_deposit_remaining.as_inner(), 380);
+    assert_eq!(portfolio.trader_pda_index, 2);
+    assert_eq!(portfolio.trader_subaccount_index, 3);
+    assert_eq!(portfolio.positions["SOL"].base_lot_position.as_inner(), -5);
+    // The SPL balance has no parameters, so only native SOL is valued.
+    assert_eq!(
+        portfolio
+            .spot_collaterals
+            .iter()
+            .map(|spot| (spot.asset_index, spot.balance))
+            .collect::<Vec<_>>(),
+        [(NATIVE_SOL_ASSET_INDEX, 700)]
+    );
+
+    // A position in a market the metadata does not know must fail margin
+    // rather than be dropped, which would understate the requirement.
+    let unlisted = crate::PhoenixMetadata::new(ExchangeView {
+        keys: mock_exchange_keys(),
+        markets: Default::default(),
+    });
+    let portfolio = snapshot.to_trader_portfolio(&unlisted);
+    assert_eq!(
+        portfolio.positions["asset:42"].base_lot_position.as_inner(),
+        -5
+    );
+    assert!(matches!(
+        portfolio.compute_margin(&unlisted),
+        Err(phoenix_rise_math::PhoenixStateError::MarketNotFound { symbol, .. })
+            if symbol == "asset:42"
+    ));
+}

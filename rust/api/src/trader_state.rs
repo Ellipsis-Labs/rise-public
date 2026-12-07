@@ -2,11 +2,10 @@
 
 use std::collections::HashMap;
 
-use phoenix_rise_math::portfolio::SpotCollateralInput;
 use phoenix_rise_math::{
     BaseLots, LimitOrder as MarginLimitOrder, QuoteLots, SequenceNumberU8, Side as MarginSide,
-    SignedBaseLots, SignedQuoteLots, SignedQuoteLotsI56, SignedQuoteLotsPerBaseLot,
-    SpotCollateralPricing, SpotPrice, Ticks, TraderPortfolio, TraderPosition,
+    SignedBaseLots, SignedQuoteLots, SignedQuoteLotsI56, SignedQuoteLotsPerBaseLot, Ticks,
+    TraderPortfolio, TraderPosition,
 };
 use rust_decimal::Decimal;
 use tracing::{debug, warn};
@@ -34,6 +33,12 @@ pub struct Position {
     pub virtual_quote_position_lots: i64,
     pub unsettled_funding_quote_lots: i64,
     pub accumulated_funding_quote_lots: i64,
+    /// The position's funding snapshot, reconstructed from
+    /// `unsettled_funding_quote_lots` and the market's cumulative funding when
+    /// the row was received. Later market
+    /// funding moves unsettled funding from that anchor. `None` until
+    /// anchored.
+    pub cumulative_funding_snapshot: Option<i64>,
     pub take_profit_triggers: Vec<TraderStateTakeProfitTrigger>,
     pub stop_loss_triggers: Vec<TraderStateStopLossTrigger>,
     pub conditional_take_profit_triggers: Vec<TraderStateConditionalTakeProfitTrigger>,
@@ -55,6 +60,7 @@ impl Position {
             virtual_quote_position_lots: row.virtual_quote_position_lots.parse().unwrap_or(0),
             unsettled_funding_quote_lots: row.unsettled_funding_quote_lots.parse().unwrap_or(0),
             accumulated_funding_quote_lots: row.accumulated_funding_quote_lots.parse().unwrap_or(0),
+            cumulative_funding_snapshot: None,
             take_profit_triggers: row.take_profit_triggers.clone(),
             stop_loss_triggers: row.stop_loss_triggers.clone(),
             conditional_take_profit_triggers: row.conditional_take_profit_triggers.clone(),
@@ -62,8 +68,52 @@ impl Position {
         }
     }
 
-    /// Convert to TraderPosition for margin calculations.
+    /// The funding snapshot that reproduces `unsettled_funding_quote_lots`
+    /// against `market_cumulative_funding`: unsettled funding is
+    /// `-(cumulative - snapshot) * base_lots`, so
+    /// `snapshot = cumulative + unsettled / base_lots`.
+    fn funding_snapshot_at(
+        &self,
+        market_cumulative_funding: SignedQuoteLotsPerBaseLot,
+    ) -> SignedQuoteLotsPerBaseLot {
+        if self.base_position_lots == 0 {
+            return market_cumulative_funding;
+        }
+        let per_base_lot = self
+            .unsettled_funding_quote_lots
+            .div_euclid(self.base_position_lots);
+        SignedQuoteLotsPerBaseLot::new(
+            market_cumulative_funding
+                .as_inner()
+                .saturating_add(per_base_lot),
+        )
+    }
+
+    /// Anchor this position's funding snapshot to `market_cumulative_funding`
+    /// unless it is already anchored.
+    pub(crate) fn anchor_funding(&mut self, market_cumulative_funding: SignedQuoteLotsPerBaseLot) {
+        if self.cumulative_funding_snapshot.is_none() {
+            self.cumulative_funding_snapshot = Some(
+                self.funding_snapshot_at(market_cumulative_funding)
+                    .as_inner(),
+            );
+        }
+    }
+
+    /// Convert to TraderPosition for margin calculations against a market
+    /// whose cumulative funding is zero. Use [`Self::to_trader_position_at`]
+    /// for a live market.
     pub fn to_trader_position(&self) -> TraderPosition {
+        self.to_trader_position_at(SignedQuoteLotsPerBaseLot::ZERO)
+    }
+
+    /// Convert to TraderPosition for margin calculations. An unanchored
+    /// position takes the snapshot that reproduces its reported unsettled
+    /// funding against `market_cumulative_funding`.
+    pub fn to_trader_position_at(
+        &self,
+        market_cumulative_funding: SignedQuoteLotsPerBaseLot,
+    ) -> TraderPosition {
         let accumulated_funding_for_active_position =
             SignedQuoteLotsI56::try_from(SignedQuoteLots::new(self.accumulated_funding_quote_lots))
                 .unwrap_or_default();
@@ -71,7 +121,10 @@ impl Position {
         TraderPosition {
             base_lot_position: SignedBaseLots::new(self.base_position_lots),
             virtual_quote_lot_position: SignedQuoteLots::new(self.virtual_quote_position_lots),
-            cumulative_funding_snapshot: SignedQuoteLotsPerBaseLot::ZERO,
+            cumulative_funding_snapshot: self
+                .cumulative_funding_snapshot
+                .map(SignedQuoteLotsPerBaseLot::new)
+                .unwrap_or_else(|| self.funding_snapshot_at(market_cumulative_funding)),
             position_sequence_number: SequenceNumberU8::from(self.position_sequence_number),
             accumulated_funding_for_active_position,
         }
@@ -97,6 +150,19 @@ pub struct LimitOrder {
 }
 
 impl LimitOrder {
+    /// The order's side for margin, from the wire side name (`Bid`/`Ask`, or
+    /// `Buy`/`Sell`). `None` for an unrecognized side.
+    pub fn margin_side(&self) -> Option<MarginSide> {
+        let side = self.side.as_str();
+        if side.eq_ignore_ascii_case("bid") || side.eq_ignore_ascii_case("buy") {
+            Some(MarginSide::Bid)
+        } else if side.eq_ignore_ascii_case("ask") || side.eq_ignore_ascii_case("sell") {
+            Some(MarginSide::Ask)
+        } else {
+            None
+        }
+    }
+
     fn from_event(symbol: &str, event: &TraderStateMarketLimitOrderEvent) -> Self {
         Self {
             symbol: symbol.to_string(),
@@ -238,21 +304,42 @@ impl SubaccountState {
     }
 
     /// Build a TraderPortfolio from this subaccount's positions and orders.
+    /// It carries this subaccount's index but not the owning trader's
+    /// authority or PDA index; use [`Trader::subaccount_portfolio`] for a
+    /// fully identified portfolio. Unanchored positions are converted against
+    /// a zero market funding accumulator; use
+    /// [`Self::to_trader_portfolio_with_metadata`] for live markets.
     pub fn to_trader_portfolio(&self) -> TraderPortfolio {
+        self.portfolio_with_funding(|_| SignedQuoteLotsPerBaseLot::ZERO)
+    }
+
+    fn portfolio_with_funding(
+        &self,
+        market_cumulative_funding: impl Fn(&str) -> SignedQuoteLotsPerBaseLot,
+    ) -> TraderPortfolio {
         let mut builder = TraderPortfolio::builder()
+            .trader_subaccount_index(self.subaccount_index)
             .quote_lot_collateral(self.collateral)
             .locked_deposit_remaining(self.locked_deposit.remaining());
 
         for (symbol, position) in &self.positions {
-            builder = builder.position(symbol, position.to_trader_position());
+            builder = builder.position(
+                symbol,
+                position.to_trader_position_at(market_cumulative_funding(symbol)),
+            );
         }
 
         // Group orders by symbol and convert to margin LimitOrders
         let mut orders_by_symbol: HashMap<String, Vec<MarginLimitOrder>> = HashMap::new();
         for ((symbol, _), order) in &self.orders {
-            let side = match order.side.as_str() {
-                "Buy" => MarginSide::Bid,
-                _ => MarginSide::Ask,
+            let Some(side) = order.margin_side() else {
+                warn!(
+                    symbol = %symbol,
+                    order_sequence_number = order.order_sequence_number,
+                    side = %order.side,
+                    "skipping order with unknown side"
+                );
+                continue;
             };
             orders_by_symbol
                 .entry(symbol.clone())
@@ -274,55 +361,46 @@ impl SubaccountState {
         builder.build()
     }
 
+    /// Anchor every unanchored position's funding snapshot to the market's
+    /// current cumulative funding in `metadata`.
+    fn anchor_funding(&mut self, metadata: &PhoenixMetadata) {
+        for (symbol, position) in &mut self.positions {
+            if let Some(rate) = metadata.observed_funding(symbol) {
+                position.anchor_funding(rate);
+            }
+        }
+    }
+
     /// Build a portfolio with spot collateral valued through the supplied
     /// exchange metadata while preserving the master `TraderPortfolio` input
     /// model.
     pub fn to_trader_portfolio_with_metadata(&self, metadata: &PhoenixMetadata) -> TraderPortfolio {
-        let mut portfolio = self.to_trader_portfolio();
+        let mut portfolio = self.portfolio_with_funding(|symbol| {
+            metadata
+                .get_perp_asset_metadata(symbol)
+                .map_or(SignedQuoteLotsPerBaseLot::ZERO, |market| {
+                    market.cumulative_funding_rate()
+                })
+        });
         for spot in self.spot_collaterals.values() {
-            let Some(params) = metadata
-                .spot_collateral_params()
-                .iter()
-                .find(|params| params.asset_index == spot.asset_index)
-            else {
-                continue;
-            };
-            let (Ok(decimals), Ok(min_margin_discount_bps), Ok(max_margin_discount_bps)) = (
-                u8::try_from(params.decimals),
-                u16::try_from(params.min_margin_discount.as_inner()),
-                u16::try_from(params.max_margin_discount.as_inner()),
-            ) else {
-                warn!(
-                    asset_index = spot.asset_index,
-                    "skipping invalid spot collateral metadata"
-                );
-                continue;
-            };
-            let (perp_symbol, price) = match &params.pricing {
-                SpotCollateralPricing::Perp { symbol } => (
-                    Some(symbol.clone()),
-                    metadata
-                        .get_index_price(symbol)
-                        .zip(metadata.get_perp_asset_metadata(symbol))
-                        .map(|(ticks, market)| SpotPrice {
-                            ticks,
-                            tick_size: market.tick_size(),
-                            base_lot_decimals: market.base_lot_decimals(),
-                        }),
-                ),
-                SpotCollateralPricing::Oracle(price) => (None, Some(*price)),
-            };
-            portfolio.spot_collaterals.push(SpotCollateralInput {
-                asset_index: spot.asset_index,
-                symbol: spot.symbol.clone(),
-                perp_symbol,
-                price,
-                balance: spot.balance,
-                decimals,
-                max_global_balance: params.max_global_balance,
-                min_margin_discount_bps,
-                max_margin_discount_bps,
-            });
+            match metadata.spot_collateral_input(spot.asset_index, spot.balance) {
+                Some(mut input) => {
+                    input.symbol = spot.symbol.clone();
+                    portfolio.spot_collaterals.push(input);
+                }
+                None => {
+                    if metadata
+                        .spot_collateral_params()
+                        .iter()
+                        .any(|params| params.asset_index == spot.asset_index)
+                    {
+                        warn!(
+                            asset_index = spot.asset_index,
+                            "skipping invalid spot collateral metadata"
+                        );
+                    }
+                }
+            }
         }
         portfolio
     }
@@ -523,6 +601,16 @@ impl Trader {
         }
     }
 
+    /// Anchor the funding of every position not yet anchored to the market's
+    /// current cumulative funding in `metadata`. Call after applying a trader
+    /// update and before the market's funding moves, so later funding moves
+    /// unsettled funding from the value the trader state reported.
+    pub(crate) fn anchor_funding(&mut self, metadata: &PhoenixMetadata) {
+        for subaccount in self.subaccounts.values_mut() {
+            subaccount.anchor_funding(metadata);
+        }
+    }
+
     /// Current cross-margin grant amount, excluding isolated snapshots and past
     /// grants.
     pub fn locked_deposit_total(&self) -> QuoteLots {
@@ -567,6 +655,23 @@ impl Trader {
 
     pub fn subaccount(&self, index: u8) -> Option<&SubaccountState> {
         self.subaccounts.get(&index)
+    }
+
+    /// One subaccount's portfolio, with spot collateral valued through
+    /// `metadata`, identified by this trader's authority and PDA index and the
+    /// subaccount's index, so per-account checks such as the cross-margin
+    /// requirement for collateral swaps see the right account.
+    pub fn subaccount_portfolio(
+        &self,
+        subaccount_index: u8,
+        metadata: &PhoenixMetadata,
+    ) -> Option<TraderPortfolio> {
+        let mut portfolio = self
+            .subaccount(subaccount_index)?
+            .to_trader_portfolio_with_metadata(metadata);
+        portfolio.authority = self.key.authority();
+        portfolio.trader_pda_index = self.key.pda_index;
+        Some(portfolio)
     }
 
     pub fn primary_subaccount(&self) -> Option<&SubaccountState> {

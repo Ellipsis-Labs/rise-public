@@ -10,7 +10,7 @@ mod traders;
 mod trades;
 
 pub use candles::CandlesClient;
-pub use collateral::CollateralClient;
+pub use collateral::{CollateralClient, CollateralHistoryPaginationOptions};
 pub use exchange::{
     ApiAccountMeta, ApiInstructionResponse, BuildRegisterIxsRequest, BuildRegisterIxsResponse,
     ExchangeClient, SendRegisterIxsRequest, SendRegisterIxsResponse,

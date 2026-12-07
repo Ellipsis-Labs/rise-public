@@ -42,6 +42,42 @@ pub struct CollateralEventV2 {
     pub timestamp: chrono::DateTime<chrono::Utc>,
 }
 
+/// Classification of a [`CollateralEventV2`], parsed from its `category`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CollateralEventCategory {
+    Deposit,
+    Withdrawal,
+    Transfer,
+    Swap,
+    Liquidation,
+    /// A category this SDK version does not recognize.
+    #[serde(other)]
+    Unknown,
+}
+
+impl CollateralEventCategory {
+    /// Parse a wire `category` string; unrecognized values map to
+    /// [`Self::Unknown`].
+    pub fn parse(category: &str) -> Self {
+        match category {
+            "deposit" => Self::Deposit,
+            "withdrawal" => Self::Withdrawal,
+            "transfer" => Self::Transfer,
+            "swap" => Self::Swap,
+            "liquidation" => Self::Liquidation,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl CollateralEventV2 {
+    /// Typed [`Self::category`].
+    pub fn category_kind(&self) -> CollateralEventCategory {
+        CollateralEventCategory::parse(&self.category)
+    }
+}
+
 /// Response for mixed collateral history queries.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,7 +143,23 @@ pub struct CollateralTotalsResponse {
 mod tests {
     use serde_json::json;
 
-    use super::CollateralEventV2;
+    use super::*;
+
+    #[test]
+    fn categories_parse_and_tolerate_new_values() {
+        assert_eq!(
+            CollateralEventCategory::parse("withdrawal"),
+            CollateralEventCategory::Withdrawal
+        );
+        assert_eq!(
+            CollateralEventCategory::parse("rebate"),
+            CollateralEventCategory::Unknown
+        );
+        assert_eq!(
+            serde_json::from_str::<CollateralEventCategory>("\"rebate\"").unwrap(),
+            CollateralEventCategory::Unknown
+        );
+    }
 
     #[test]
     fn decodes_signed_zero_and_unavailable_values_alongside_legacy_events() {

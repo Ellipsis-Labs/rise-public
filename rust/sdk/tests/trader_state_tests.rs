@@ -761,6 +761,7 @@ fn trader_position_conversion_preserves_sequence_and_accumulated_funding() {
         virtual_quote_position_lots: row.virtual_quote_position_lots.parse().unwrap(),
         unsettled_funding_quote_lots: row.unsettled_funding_quote_lots.parse().unwrap(),
         accumulated_funding_quote_lots: row.accumulated_funding_quote_lots.parse().unwrap(),
+        cumulative_funding_snapshot: None,
         take_profit_triggers: vec![],
         stop_loss_triggers: vec![],
         conditional_take_profit_triggers: vec![],

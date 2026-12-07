@@ -69,6 +69,9 @@ pub enum PhoenixIxError {
     #[error("Withdraw destination must be a system account other than the trader account")]
     InvalidWithdrawDestination,
 
+    #[error("Deposit source must be a token account other than the trader's custody account")]
+    InvalidDepositSource,
+
     #[error("Only the swap signer may sign a venue instruction")]
     UnexpectedVenueSigner,
 

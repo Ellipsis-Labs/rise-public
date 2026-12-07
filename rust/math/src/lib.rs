@@ -7,6 +7,7 @@
 //! values. The margin modules are useful when simulating orders or positions
 //! from account data before submitting instructions.
 
+pub mod collateral_swap;
 pub mod direction;
 pub mod errors;
 pub mod fixed;
@@ -22,8 +23,14 @@ pub mod price;
 pub mod quantities;
 pub mod risk;
 pub mod spot_collateral;
+pub mod spot_collateral_caps;
 pub mod trader_position;
 
+pub use collateral_swap::{
+    CollateralSwap, CollateralSwapAsset, CollateralSwapProjectionError, MarginTransitionState,
+    collateral_swap_margin_state, is_collateral_swap_allowed, is_margin_transition_allowed,
+    project_collateral_swap,
+};
 pub use direction::{Direction, Side, StopLossOrderKind};
 pub use errors::PhoenixStateError;
 pub use fixed::I80F48;
@@ -47,7 +54,7 @@ pub use portfolio::{
     MarginSimulationMode, PerpMetadataProvider, ProjectedLiquidation, ProjectedLiquidationFill,
     ProjectedLiquidationParams, Pubkey as PortfolioPubkey, SimulateMarginParams,
     SimulateMarginScenariosParams, SimulatePositionFillParams, SimulatedMargin,
-    SimulatedMarginScenarios, SimulatedPositionFill, SpotCollateralMargin,
+    SimulatedMarginScenarios, SimulatedPositionFill, SpotCollateralInput, SpotCollateralMargin,
     StaticLiquidationPriceParams, StopLossInfo, TraderPortfolio, TraderPortfolioBuilder,
     TraderPortfolioMargin, calculate_liquidation_price_usd,
     calculate_liquidation_price_usd_with_target_limit_order_maintenance,
@@ -69,7 +76,12 @@ use sha2_const_stable::Sha256;
 pub use spot_collateral::{
     NATIVE_SOL_ASSET_INDEX, SpotCollateralParams, SpotCollateralPricing,
     SpotCollateralValuationError, SpotPrice, discounted_spot_collateral, margin_retained_bps,
-    notional_spot_collateral, spot_collateral_price,
+    max_withdrawable_spot_collateral, notional_spot_collateral, spot_collateral_price,
+};
+pub use spot_collateral_caps::{
+    SpotCollateralCaps, SpotCollateralHeadroomParams, attributed_spot_deposit,
+    native_sol_sync_delta_lamports, native_sol_unaccounted_lamports, spot_collateral_headroom,
+    spot_sync_delta,
 };
 pub use trader_position::{TraderPosition, calculate_unrealized_pnl};
 

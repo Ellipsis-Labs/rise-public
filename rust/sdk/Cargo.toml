@@ -116,8 +116,16 @@ name              = "cancel_stop_loss"
 required-features = ["api", "tx-builder"]
 
 [[example]]
+name              = "collateral_history_v2"
+required-features = ["api"]
+
+[[example]]
 name              = "compute_trader_margin"
 required-features = ["ws"]
+
+[[example]]
+name              = "deposit_and_sweep_collateral"
+required-features = ["tx-builder"]
 
 [[example]]
 name              = "deposit_funds"
@@ -152,7 +160,19 @@ name              = "isolated_market_order_server"
 required-features = ["api", "tx-builder"]
 
 [[example]]
+name              = "isolated_subaccount_multicollateral"
+required-features = ["ws", "tx-builder"]
+
+[[example]]
 name              = "market_maker"
+required-features = ["ws", "tx-builder"]
+
+[[example]]
+name              = "multicollateral_margin_live"
+required-features = ["ws", "math"]
+
+[[example]]
+name              = "multicollateral_rpc_hybrid"
 required-features = ["ws", "tx-builder"]
 
 [[example]]
@@ -202,6 +222,10 @@ required-features = ["ws"]
 [[example]]
 name              = "subscribe_trades"
 required-features = ["ws"]
+
+[[example]]
+name              = "swap_collateral"
+required-features = ["ws", "tx-builder"]
 
 [[example]]
 name              = "ws_debug_cli"

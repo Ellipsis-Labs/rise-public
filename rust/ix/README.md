@@ -77,6 +77,18 @@ deposit principal. For custom instruction bundles,
 `native_sol::create_realloc_trader_ix` builds the standalone no-argument
 instruction.
 
+## SPL spot collateral deposits
+
+`spot::create_deposit_spot_ixs(payer, trader_wallet, source_token_account, amount, sync_params)`
+returns `ReallocTrader` → idempotent custody ATA creation → SPL Token transfer
+→ `SyncSpot`. The custody ATA belongs to the trader wallet PDA
+(`get_trader_wallet_address(trader_account)`), not the authority. The sync
+credits the deposit only up to the per-trader and exchange-wide caps; tokens
+above them stay in the custody ATA as uncounted excess.
+
+`types::SpotCollateralToken` names a spot asset (`NativeSol` or
+`Spl { mint }`) for higher-level builders and `IsolatedCollateralFlow`.
+
 ## Instruction and error diagnostics
 
 `diagnostics::identify_instruction(&program_id, &data)` identifies an instruction
