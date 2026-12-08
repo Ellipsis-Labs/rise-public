@@ -237,9 +237,7 @@ fn initial_margin_for_asset_internal(
         (
             margin_increase_for_bids_internal(
                 position_state.base_lot_position,
-                limit_order_state
-                    .total_non_reduce_only_bid_base_lots
-                    .as_signed(),
+                limit_order_state.total_bid_base_lots().as_signed(),
                 asset_unit_price,
                 perp_asset_metadata,
                 position_margin,
@@ -265,9 +263,7 @@ fn initial_margin_for_asset_internal(
         (
             margin_increase_for_asks_internal(
                 position_state.base_lot_position,
-                limit_order_state
-                    .total_non_reduce_only_ask_base_lots
-                    .as_signed(),
+                limit_order_state.total_ask_base_lots().as_signed(),
                 asset_unit_price,
                 perp_asset_metadata,
                 position_margin,
@@ -285,6 +281,25 @@ fn initial_margin_for_asset_internal(
         )
     } else {
         (QuoteLots::ZERO, QuoteLots::ZERO)
+    };
+
+    let (margin_bid, margin_ask) = if let Some((max_long, max_short)) = limit_order_state
+        .ordered_bounds(position_state.base_lot_position)
+        .filter(|_| !bypass_risk_factor)
+    {
+        let increase = |exposure: BaseLots| {
+            margin_increase_for_bids_internal(
+                SignedBaseLots::ZERO,
+                exposure.checked_as_signed()?,
+                asset_unit_price,
+                perp_asset_metadata,
+                position_margin,
+                bypass_risk_factor,
+            )
+        };
+        (increase(max_long)?, increase(max_short)?)
+    } else {
+        (margin_bid, margin_ask)
     };
 
     // Margin increase caused by limit orders: the larger of the two directional
@@ -663,6 +678,42 @@ mod tests {
     /// position, so a 1_000-lot reduce-only ask against a 5-lot long is capped
     /// to 5 lots. Without the cap the reserve would be 1_000 * 500 = 500_000.
     #[test]
+    fn ordered_margin_preserves_withdrawal_and_fill_loss_reserves() {
+        let metadata = fill_loss_test_metadata();
+        let position = position_at(10);
+        let ordinary = LimitOrderSummary {
+            side: Side::Ask,
+            price_in_ticks: Ticks::new(99),
+            base_lots_remaining: BaseLots::new(20),
+            reduce_only: false,
+        };
+        let ro = LimitOrderSummary {
+            base_lots_remaining: BaseLots::new(10),
+            reduce_only: true,
+            ..ordinary
+        };
+        for (orders, trading) in [([ro, ordinary], 2_300), ([ordinary, ro], 1_300)] {
+            let state =
+                LimitOrderMarginState::from_ordered_orders(&orders, position.base_lot_position)
+                    .unwrap();
+            assert_eq!(
+                initial_margin_for_asset(&metadata, &position, &state, RiskAction::View).unwrap(),
+                QuoteLots::new(trading)
+            );
+            assert_eq!(
+                initial_margin_for_asset_for_withdrawals(
+                    &metadata,
+                    &position,
+                    &state,
+                    RiskAction::View
+                )
+                .unwrap(),
+                QuoteLots::new(2_300)
+            );
+        }
+    }
+
+    #[test]
     fn reduce_only_fill_loss_capped_by_small_opposite_position() {
         use crate::margin::LimitOrder;
 
@@ -682,6 +733,38 @@ mod tests {
         // position margin ceil(1000 * 5 / 10) = 500, plus fill loss 5 * 500 =
         // 2_500.
         assert_eq!(margin, QuoteLots::new(3_000));
+    }
+
+    #[test]
+    fn reduce_only_closes_reserve_ordinary_reversal_exposure() {
+        use crate::margin::LimitOrder;
+
+        let metadata = fill_loss_test_metadata();
+        for (side, position_lots) in [(Side::Ask, 5), (Side::Bid, -5)] {
+            let position = position_at(position_lots);
+            let mut ordinary = reduce_only_order(side, 100, 10);
+            ordinary.reduce_only = false;
+            let orders = [reduce_only_order(side, 100, 1_000), ordinary];
+            let state = LimitOrder::aggregate_margin_state(&orders, position.base_lot_position);
+
+            // The RO close can fill five lots before the ordinary order opens
+            // ten lots in the other direction: 10 * 1_000 / 10 = 1_000.
+            assert_eq!(
+                initial_margin_for_asset(&metadata, &position, &state, RiskAction::View)
+                    .expect("trading margin"),
+                QuoteLots::new(1_000),
+            );
+            assert_eq!(
+                initial_margin_for_asset_for_withdrawals(
+                    &metadata,
+                    &position,
+                    &state,
+                    RiskAction::View,
+                )
+                .expect("withdrawal margin"),
+                QuoteLots::new(1_000),
+            );
+        }
     }
 
     /// A reduce-only order on the same side as the position can only increase
