@@ -721,17 +721,13 @@ const initialMarginForAssetAtTicks = (
   ticks: bigint,
   marketParams: NormalizedMarketParams
 ): bigint => {
-  const totalBid = limitOrderState.totalNonReduceOnlyBidBaseLots;
-  const totalAsk = limitOrderState.totalNonReduceOnlyAskBaseLots;
-  const totalBidAll = totalBid + limitOrderState.totalReduceOnlyBidBaseLots;
-  const totalAskAll = totalAsk + limitOrderState.totalReduceOnlyAskBaseLots;
-  if (
-    position === 0n &&
-    totalBid === 0n &&
-    totalAsk === 0n &&
-    totalBidAll === 0n &&
-    totalAskAll === 0n
-  ) {
+  const totalBid =
+    limitOrderState.totalNonReduceOnlyBidBaseLots +
+    limitOrderState.totalReduceOnlyBidBaseLots;
+  const totalAsk =
+    limitOrderState.totalNonReduceOnlyAskBaseLots +
+    limitOrderState.totalReduceOnlyAskBaseLots;
+  if (position === 0n && totalBid === 0n && totalAsk === 0n) {
     return 0n;
   }
 
@@ -775,20 +771,20 @@ const initialMarginForAssetAtTicks = (
 
   collateralRequired += maxBigInt(marginBid, marginAsk);
   const bidFillLoss =
-    totalBidAll > 0n
+    totalBid > 0n
       ? limitOrderFillLoss(
           "bid",
-          totalBidAll,
+          totalBid,
           limitOrderState.highestBid,
           assetUnitPrice,
           tickSize
         )
       : 0n;
   const askFillLoss =
-    totalAskAll > 0n
+    totalAsk > 0n
       ? limitOrderFillLoss(
           "ask",
-          totalAskAll,
+          totalAsk,
           limitOrderState.lowestAsk,
           assetUnitPrice,
           tickSize

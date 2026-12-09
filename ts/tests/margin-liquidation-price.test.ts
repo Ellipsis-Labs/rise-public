@@ -210,6 +210,43 @@ describe("margin liquidation price", () => {
     expect(sol?.liquidationPriceTicks).toBe("1000000");
   });
 
+  it("includes the ordinary reversal after a capped RO close in liquidation margin", () => {
+    const calculator = createMarginCalculator([
+      market("SOL-PERP", 1, 100, 10, "10000"),
+    ]);
+    const result = calculator.computeSubaccountLiquidationPricesFromInputs({
+      subaccountIndex: 0,
+      collateralBalanceQuoteLots: quoteLots(190),
+      markets: [
+        {
+          ...position("SOL-PERP", 10, -1000),
+          limitOrders: [
+            {
+              orderSequenceNumber: "1",
+              side: "ask",
+              priceTicks: priceTicks(120),
+              sizeRemainingLots: "10000",
+              initialSizeLots: "10000",
+              reduceOnly: true,
+            },
+            {
+              orderSequenceNumber: "2",
+              side: "ask",
+              priceTicks: priceTicks(120),
+              sizeRemainingLots: "2000",
+              initialSizeLots: "2000",
+              reduceOnly: false,
+            },
+          ],
+        },
+      ],
+    });
+    // Eligible RO closes 10 SOL before the ordinary order opens 20 short.
+    // At $90, collateral is 190 - 100 = 90 and maintenance is 20 * 90 / 20 = 90.
+    // The first tick strictly below maintenance is $89.9999.
+    expect(findPosition(result, "SOL-PERP")?.liquidationPriceUsd).toBe(89.9999);
+  });
+
   it("returns the current mark for already-liquidatable short positions", () => {
     const calculator = createMarginCalculator([market("SOL-PERP", 1, 200, 25)]);
     const result = calculator.computeSubaccountLiquidationPricesFromInputs({

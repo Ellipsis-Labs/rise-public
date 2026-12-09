@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createMarginCalculator } from "@/margin";
+import {
+  computeDraftOrderMarginRequirementFromInputs,
+  createMarginCalculator,
+} from "@/margin";
 import type { MarketParams } from "@/margin";
 
 // Mirrors the canonical Rust test
@@ -172,6 +175,30 @@ const computeInitialMarginWithPosition = (
 };
 
 describe("reduce-only fill-loss capping by opposite position", () => {
+  it("reserves an ordinary reversal after a capped reduce-only close", () => {
+    for (const side of ["ask", "bid"] as const) {
+      const initialMargin = computeInitialMarginWithPosition(
+        side === "ask" ? "5" : "-5",
+        [
+          {
+            side,
+            priceTicks: "100",
+            sizeRemainingLots: "1000",
+            reduceOnly: true,
+          },
+          {
+            side,
+            priceTicks: "100",
+            sizeRemainingLots: "10",
+            reduceOnly: false,
+          },
+        ]
+      );
+      // Five RO lots close the position; the ordinary order opens ten lots.
+      expect(initialMargin).toBe("1000");
+    }
+  });
+
   it("caps a huge reduce-only order to the small opposite position", () => {
     // Long 5 lots with a reduce-only ask of 1_000 lots at 50 ticks. Only 5 lots
     // can actually reduce the long, so the reserve is 5 * (1000 - 500) = 2_500,
@@ -214,4 +241,111 @@ describe("reduce-only fill-loss capping by opposite position", () => {
     ]);
     expect(initialMargin).toBe("11000");
   });
+});
+
+it("uses FIFO trading exposure only for the supplied market and keeps withdrawal reserves", () => {
+  const params = fillLossMarketParams();
+  params.leverageTiers[0].limitOrderRiskFactorBps = "5000";
+  const calculator = createMarginCalculator([params]);
+  // The later order of each pair either has a book sequence number or is not
+  // on the book yet. An order that is not on the book joins the back of its
+  // price level; ranking it first, or failing to rank it, breaks these cases.
+  for (const [roFirst, laterId] of [
+    [true, "2"],
+    [false, "2"],
+    [true, "not-on-the-book"],
+    [false, "not-on-the-book"],
+  ] as const) {
+    const market = {
+      symbol: params.symbol,
+      position: {
+        basePositionLots: "10",
+        virtualQuotePositionLots: "-10000",
+        entryPriceTicks: "100",
+        unsettledFundingQuoteLots: "0",
+        accumulatedFundingQuoteLots: "0",
+      },
+      limitOrders: [
+        {
+          orderSequenceNumber: roFirst ? "1" : laterId,
+          side: "ask" as const,
+          priceTicks: "99",
+          sizeRemainingLots: "10",
+          initialSizeLots: "10",
+          reduceOnly: true,
+        },
+        {
+          orderSequenceNumber: roFirst ? laterId : "1",
+          side: "ask" as const,
+          priceTicks: "99",
+          sizeRemainingLots: "20",
+          initialSizeLots: "20",
+          reduceOnly: false,
+        },
+      ],
+    };
+    const inputs = {
+      subaccountIndex: 0,
+      collateralBalanceQuoteLots: "10000",
+      markets: [market],
+    };
+    const ordered = calculator.computeSubaccountMarginFromInputs(inputs, {
+      tradingMarketSymbol: params.symbol,
+    });
+    const aggregate = calculator.computeSubaccountMarginFromInputs(inputs);
+    expect(ordered.margin.initialMarginQuoteLots).toBe(
+      roFirst ? "1800" : "1300"
+    );
+    expect(ordered.margin.initialMarginForWithdrawalsQuoteLots).toBe("2300");
+    expect(aggregate.margin.initialMarginQuoteLots).toBe("1800");
+  }
+});
+
+it("prices a draft order as the newest order at its price", () => {
+  // Long 10 with an ordinary ask of 20 at 99. A reduce-only draft ask of 10
+  // at 99 joins behind it: the 20 closes the long and opens a short first, so
+  // the draft adds no exposure. It still reserves its fill loss against the
+  // mark of 100: 10 lots * 1 tick * 10 quote lots per tick = 100. Ranked ahead
+  // of the 20 it would also add the 500 that separates the orderings above.
+  const params = fillLossMarketParams();
+  params.leverageTiers[0].limitOrderRiskFactorBps = "5000";
+  const requirement = computeDraftOrderMarginRequirementFromInputs({
+    subaccount: {
+      subaccountIndex: 0,
+      collateralBalanceQuoteLots: "10000",
+      markets: [
+        {
+          symbol: params.symbol,
+          position: {
+            basePositionLots: "10",
+            virtualQuotePositionLots: "-10000",
+            entryPriceTicks: "100",
+            unsettledFundingQuoteLots: "0",
+            accumulatedFundingQuoteLots: "0",
+          },
+          limitOrders: [
+            {
+              orderSequenceNumber: "1",
+              side: "ask",
+              priceTicks: "99",
+              sizeRemainingLots: "20",
+              initialSizeLots: "20",
+              reduceOnly: false,
+            },
+          ],
+        },
+      ],
+    },
+    markets: [params],
+    draftOrder: {
+      symbol: params.symbol,
+      side: "ask",
+      orderType: "limit",
+      priceTicks: "99",
+      sizeBaseLots: "10",
+      reduceOnly: true,
+    },
+    options: { tradingMarketSymbol: params.symbol },
+  });
+  expect(requirement.protocolMarginRequirementQuoteLots).toBe("100");
 });

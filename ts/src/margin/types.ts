@@ -64,6 +64,11 @@ export interface LimitOrderMarginState {
 }
 
 export interface LimitOrderMarginInput {
+  /**
+   * The order's book sequence number. An order that is not on the book yet,
+   * such as a draft, may use any non-numeric id; it is ranked as the newest
+   * order at its price.
+   */
   orderSequenceNumber: string;
   side: "bid" | "ask";
   priceTicks: string;
@@ -94,6 +99,9 @@ export interface MarketMarginInputs {
 export type OrderLeverageLimitsBySymbol = Record<string, number>;
 
 export interface MarginCalculationOptions {
+  /** Market whose complete resting order list is supplied for trading admission.
+   * Other markets and withdrawal requirements use conservative aggregates. */
+  tradingMarketSymbol?: string;
   orderLeverageLimitsBySymbol?: OrderLeverageLimitsBySymbol;
   /** Optional exchange defaults used only for raw spot-balance inputs. */
   spotCollateralParams?: SpotCollateralParams[];
@@ -287,6 +295,10 @@ export interface OrderMarginResult {
   reduceOnly: boolean;
   isStopLoss: boolean;
   isStopLossDirection: boolean;
+  /**
+   * Standalone exposure estimate; excludes other orders and adverse fill loss.
+   * Not additive.
+   */
   marginRequirementQuoteLots: string;
   /**
    * Margin requirement computed with optional order leverage limits.

@@ -1,4 +1,4 @@
-import { minBigInt, toBigInt } from "./math";
+import { maxBigInt, minBigInt, toBigInt } from "./math";
 import type {
   LimitOrderMarginInput,
   LimitOrderMarginState,
@@ -143,4 +143,52 @@ export const quoteDebtToCoverQuoteLots = (
 ): bigint => {
   const settled = settledQuoteCollateralQuoteLots(subaccount);
   return settled < 0n ? -settled : 0n;
+};
+
+/** Undefined for an order that is not on the book yet. */
+const bookSequenceNumber = (
+  order: LimitOrderMarginInput
+): bigint | undefined =>
+  /^\d+$/.test(order.orderSequenceNumber)
+    ? BigInt(order.orderSequenceNumber)
+    : undefined;
+
+/** Walk each side in matching order, including FIFO ties. */
+export const orderedPositionBounds = (
+  orders: LimitOrderMarginInput[],
+  position: bigint
+): { maxLong: bigint; maxShort: bigint } => {
+  let maxLong = maxBigInt(position, 0n);
+  let minShort = minBigInt(position, 0n);
+  for (const side of ["bid", "ask"] as const) {
+    const direction = side === "bid" ? -1 : 1;
+    const sorted = orders
+      .filter((order) => isActiveOrder(order) && order.side === side)
+      .sort((a, b) => {
+        const price = toBigInt(a.priceTicks) - toBigInt(b.priceTicks);
+        if (price !== 0n) return (price < 0n ? -1 : 1) * direction;
+        const aSequence = bookSequenceNumber(a);
+        const bSequence = bookSequenceNumber(b);
+        // A new order joins the back of its price level on either side. The
+        // sort is stable, so several of them keep the order they were given.
+        if (aSequence === undefined || bSequence === undefined) {
+          return (
+            Number(aSequence === undefined) - Number(bSequence === undefined)
+          );
+        }
+        const fifo = aSequence - bSequence;
+        return fifo === 0n ? 0 : (fifo < 0n ? -1 : 1) * direction;
+      });
+    let current = position;
+    for (const order of sorted) {
+      const size = toBigInt(order.sizeRemainingLots);
+      if (size < 0n) throw new Error("Order quantity cannot be negative");
+      const capacity = maxBigInt(side === "bid" ? -current : current, 0n);
+      const filled = order.reduceOnly ? minBigInt(size, capacity) : size;
+      current += side === "bid" ? filled : -filled;
+      maxLong = maxBigInt(maxLong, current);
+      minShort = minBigInt(minShort, current);
+    }
+  }
+  return { maxLong, maxShort: -minShort };
 };

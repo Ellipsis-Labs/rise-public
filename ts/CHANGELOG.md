@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.15.0 - 2026-12-08
+
+Source Phoenix commit: `5567adc8a394546d7ceec1fc95ccf807565d7139`
+
+### Summary
+
+- Added a `reduce_only_order_reduced` event notification type. It has its own `ReduceOnlyOrderReducedNotification` type, a `ReduceOnlyOrderReducedDetails` shape, and a Zod schema. The notification fires when a reduce-only order is reduced or cancelled because orders ahead of it already use the position it could reduce.
+- Updated the generated program metadata with the `CancelExcessReduceOnly` and `ForceCancelReduceOnlyTrader` instructions and the `TraderNotReduceOnly` error (16418).
+- Margin calculations now count reduce-only orders in the bid/ask totals used for initial margin and fill-loss reserves. This applies in `computeMarketMarginFromInputs` and in liquidation pricing.
+- Added `MarginCalculationOptions.tradingMarketSymbol`. When it is set, that market's initial margin is computed from the resting orders in matching order (price, then FIFO by `orderSequenceNumber`). Reduce-only orders only count up to the position they can reduce, and ordinary orders that reverse the position are still reserved. Withdrawal margin and other markets keep the conservative aggregate reserves.
+- `LimitOrderMarginInput.orderSequenceNumber` may be any non-numeric id for an order not yet on the book, such as a draft. That order is ranked as the newest at its price.
+
+### Breaking Changes
+
+- `EventNotificationItem` and `EVENT_NOTIFICATION_TYPES` have a new `reduce_only_order_reduced` member. Code that switches exhaustively on `notificationType` will fail to compile, or hit its default branch, until the new case is handled. Before this version, these notifications arrived as `UnknownEventNotification`.
+- Margin and liquidation results can change for accounts with reduce-only orders. Initial margin and fill-loss reserves now include reduce-only size, and liquidation prices change accordingly. Any code that compares against previously computed values needs rechecking.
+
+### Consumer Notes
+
+- To get the order-aware margin for the market you are trading, pass `options: { tradingMarketSymbol }` and supply that market's complete resting order list. Without the option, margin uses the aggregate calculation.
+- `OrderMarginResult.marginRequirementQuoteLots` is documented as a standalone exposure estimate. It excludes other orders and adverse fill loss, so do not sum it across orders.
+- The `programMetadata` additions only affect code that decodes instruction names and error codes. No public API signatures were removed or renamed in this diff.
+
 ## v0.14.1 - 2026-12-07
 
 Source Phoenix commit: `6a6a29fbefa64b886db4234e312963b2e24ff8cd`
