@@ -54,6 +54,7 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
       [[196, 121, 94, 253, 139, 42, 252, 147], "UncrossCrank"],
       [[128, 95, 102, 169, 146, 205, 248, 94], "ClearExpiredOrders"],
       [[245, 113, 37, 98, 82, 52, 120, 91], "ClearPositionFlipOrders"],
+      [[197, 95, 51, 128, 152, 103, 227, 233], "CancelExcessReduceOnly"],
       [[201, 6, 112, 61, 231, 15, 57, 248], "CreateConditionalOrdersAccount"],
       [[65, 108, 83, 129, 76, 193, 92, 143], "PlacePositionConditionalOrder"],
       [[82, 104, 25, 51, 248, 54, 66, 184], "CancelConditionalOrder"],
@@ -63,6 +64,7 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
       [[135, 170, 166, 34, 208, 230, 91, 64], "PingConditionalOrders"],
       [[142, 173, 238, 126, 79, 19, 53, 103], "CancelAllPlusConditional"],
       [[229, 101, 143, 249, 150, 175, 175, 219], "MarketClosedForceCancelAll"],
+      [[168, 98, 164, 150, 153, 71, 105, 109], "ForceCancelReduceOnlyTrader"],
       [[147, 13, 224, 61, 248, 234, 64, 164], "ForceCancelAfterHours"],
       [[13, 22, 221, 234, 211, 165, 172, 2], "AuthorizedForceCancel"],
       [[122, 159, 12, 159, 144, 108, 225, 241], "AuthorizedForceCancelById"],
@@ -508,6 +510,7 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
         "Trader's hot/cold flag disagrees with the active trader index",
       ],
       [16417, "TraderNotSelected", "Trader is not the selected trader account"],
+      [16418, "TraderNotReduceOnly", "Trader is not in reduce-only mode"],
       [20481, "MarginInsufficient", "Insufficient margin"],
       [
         20482,

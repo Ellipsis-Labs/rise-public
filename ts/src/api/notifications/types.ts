@@ -272,6 +272,7 @@ export const EVENT_NOTIFICATION_TYPES = [
   "stop_loss_executed",
   "conditional_order_executed",
   "stop_loss_order_placed",
+  "reduce_only_order_reduced",
 ] as const;
 
 export type EventNotificationType = (typeof EVENT_NOTIFICATION_TYPES)[number];
@@ -301,6 +302,16 @@ export interface RiskEngineCancelOrderDetails {
   symbol: string;
   side: string;
   baseLotsReleased: number;
+}
+
+export interface ReduceOnlyOrderReducedDetails {
+  type: "reduceOnlyOrderReduced";
+  symbol: string;
+  side: string;
+  /** Signed by side. */
+  baseLotsReleased: number;
+  /** Zero when the order was cancelled in full. */
+  baseLotsRemaining: number;
 }
 
 export interface StopLossExecutedDetails {
@@ -422,6 +433,16 @@ export type StopLossOrderPlacedNotification = EventNotificationBase & {
 };
 
 /**
+ * A reduce-only order was reduced or cancelled because the trader's orders
+ * ahead of it already use the position it could reduce.
+ */
+export type ReduceOnlyOrderReducedNotification = EventNotificationBase & {
+  notificationType: "reduce_only_order_reduced";
+  data: OrderModifiedEventData;
+  details?: ReduceOnlyOrderReducedDetails;
+};
+
+/**
  * Event notification whose `notificationType` this SDK version does not know.
  * The original wire type is preserved in `rawNotificationType`.
  */
@@ -442,6 +463,7 @@ export type EventNotificationItem =
   | StopLossExecutedNotification
   | ConditionalOrderExecutedNotification
   | StopLossOrderPlacedNotification
+  | ReduceOnlyOrderReducedNotification
   | UnknownEventNotification;
 
 export interface AdminNotificationItem {
@@ -494,6 +516,14 @@ const RiskEngineCancelOrderDetailsSchema = z.object({
   symbol: z.string(),
   side: z.string(),
   baseLotsReleased: z.number(),
+});
+
+const ReduceOnlyOrderReducedDetailsSchema = z.object({
+  type: z.literal("reduceOnlyOrderReduced"),
+  symbol: z.string(),
+  side: z.string(),
+  baseLotsReleased: z.number(),
+  baseLotsRemaining: z.number(),
 });
 
 const StopLossExecutedDetailsSchema = z.object({
@@ -603,6 +633,11 @@ const KnownEventNotificationItemSchema = z.discriminatedUnion(
       notificationType: z.literal("stop_loss_order_placed"),
       data: OrderPlacedEventDataSchema,
       details: StopLossOrderPlacedDetailsSchema.optional(),
+    }),
+    EventNotificationBaseSchema.extend({
+      notificationType: z.literal("reduce_only_order_reduced"),
+      data: OrderModifiedEventDataSchema,
+      details: ReduceOnlyOrderReducedDetailsSchema.optional(),
     }),
   ]
 );

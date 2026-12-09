@@ -27,7 +27,10 @@ import type {
   NormalizedMarketParams,
   NormalizedMarketParamsBySymbol,
 } from "./normalize";
-import { buildLimitOrderMarginStateFromOrdersAtMark } from "./inputs";
+import {
+  buildLimitOrderMarginStateFromOrdersAtMark,
+  orderedPositionBounds,
+} from "./inputs";
 import type {
   LimitOrderMarginInput,
   LimitOrderMarginState,
@@ -2294,10 +2297,12 @@ const computeMarketMarginFromInputs = (
     marketParams.markPriceTicks
   );
   const totalBid = limitOrderState
-    ? toBigInt(limitOrderState.totalNonReduceOnlyBidBaseLots)
+    ? toBigInt(limitOrderState.totalNonReduceOnlyBidBaseLots) +
+      toBigInt(limitOrderState.totalReduceOnlyBidBaseLots)
     : 0n;
   const totalAsk = limitOrderState
-    ? toBigInt(limitOrderState.totalNonReduceOnlyAskBaseLots)
+    ? toBigInt(limitOrderState.totalNonReduceOnlyAskBaseLots) +
+      toBigInt(limitOrderState.totalReduceOnlyAskBaseLots)
     : 0n;
   const leverageTiers = marketParams.leverageTiers;
   const scaledOrderLeverageLimit = getOrderLeverageLimitForSymbol(
@@ -2309,10 +2314,8 @@ const computeMarketMarginFromInputs = (
   // computed over the total base lots on each side, using the best resting price.
   const fillLossInputs: FillLossInputs = limitOrderState
     ? {
-        totalBidBaseLots:
-          totalBid + toBigInt(limitOrderState.totalReduceOnlyBidBaseLots),
-        totalAskBaseLots:
-          totalAsk + toBigInt(limitOrderState.totalReduceOnlyAskBaseLots),
+        totalBidBaseLots: totalBid,
+        totalAskBaseLots: totalAsk,
         highestBid: toBigInt(limitOrderState.highestBid),
         lowestAsk: toBigInt(limitOrderState.lowestAsk),
         tickSize: marketParams.tickSize,
@@ -2325,6 +2328,12 @@ const computeMarketMarginFromInputs = (
         tickSize: marketParams.tickSize,
       };
 
+  const bounds =
+    options?.tradingMarketSymbol === input.symbol &&
+    input.limitOrders !== undefined &&
+    input.limitOrderMargin === undefined
+      ? orderedPositionBounds(activeOrders, basePositionLots)
+      : undefined;
   const initialMargin = initialMarginForAsset(
     basePositionLots,
     totalBid,
@@ -2332,7 +2341,9 @@ const computeMarketMarginFromInputs = (
     assetUnitPrice,
     leverageTiers,
     false,
-    fillLossInputs
+    fillLossInputs,
+    undefined,
+    bounds
   );
 
   const orderLeverageAdjustedInitialMargin =
@@ -2346,7 +2357,8 @@ const computeMarketMarginFromInputs = (
           leverageTiers,
           false,
           fillLossInputs,
-          scaledOrderLeverageLimit
+          scaledOrderLeverageLimit,
+          bounds
         );
 
   const positionOnlyInitialMargin = initialMarginForAsset(
@@ -2512,7 +2524,8 @@ const initialMarginForAsset = (
   tiers: LeverageTier[],
   bypassRiskFactor: boolean,
   fillLoss?: FillLossInputs,
-  scaledOrderLeverageLimit?: bigint
+  scaledOrderLeverageLimit?: bigint,
+  bounds?: { maxLong: bigint; maxShort: bigint }
 ): bigint => {
   const totalBidAll = fillLoss?.totalBidBaseLots ?? 0n;
   const totalAskAll = fillLoss?.totalAskBaseLots ?? 0n;
@@ -2568,7 +2581,24 @@ const initialMarginForAsset = (
         )
       : 0n;
 
-  collateralRequired += maxBigInt(marginBid, marginAsk);
+  if (bounds && !bypassRiskFactor) {
+    const increase = (exposure: bigint): bigint =>
+      marginIncreaseForBids(
+        0n,
+        exposure,
+        assetUnitPrice,
+        tiers,
+        existingPositionMarginOffset,
+        false,
+        scaledOrderLeverageLimit
+      );
+    collateralRequired += maxBigInt(
+      increase(bounds.maxLong),
+      increase(bounds.maxShort)
+    );
+  } else {
+    collateralRequired += maxBigInt(marginBid, marginAsk);
+  }
 
   if (fillLoss) {
     const bidFillLoss =
