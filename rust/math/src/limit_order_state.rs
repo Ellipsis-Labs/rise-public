@@ -5,6 +5,7 @@
 
 use crate::direction::Side;
 use crate::quantities::{BaseLots, SignedBaseLots, Ticks};
+use crate::risk::MarginError;
 
 /// A resting order's margin-relevant fields, the entry type for
 /// [`LimitOrderMarginState::from_orders`].
@@ -39,12 +40,77 @@ pub struct LimitOrderMarginState {
     pub total_reduce_only_ask_base_lots: BaseLots,
     pub total_non_reduce_only_bid_base_lots: BaseLots,
     pub total_reduce_only_bid_base_lots: BaseLots,
-    /// Private marker so the struct cannot be built with a literal outside
-    /// this module; use one of the canonical constructors.
-    _canonical: (),
+    /// Transient position-bound exposure; never serialized into accounts.
+    ordered_bounds: Option<(SignedBaseLots, BaseLots, BaseLots)>,
 }
 
 impl LimitOrderMarginState {
+    /// Build trading exposure from orders in price/FIFO execution order on each
+    /// side. Withdrawals continue to use the conservative aggregate quantities.
+    pub fn from_ordered_orders(
+        orders: &[LimitOrderSummary],
+        position: SignedBaseLots,
+    ) -> Result<Self, MarginError> {
+        let mut bid = position;
+        let mut ask = position;
+        let mut max_long = position.max(SignedBaseLots::ZERO);
+        let mut min_short = position.min(SignedBaseLots::ZERO);
+        let mut previous_bid = None;
+        let mut previous_ask = None;
+        let mut totals = [0u64; 4];
+        for order in orders {
+            // Resting prices and each tracked order quantity use u32 on-chain.
+            u32::try_from(order.price_in_ticks.as_inner()).map_err(|_| MarginError::Overflow)?;
+            let index = usize::from(order.side == Side::Ask) * 2 + usize::from(order.reduce_only);
+            totals[index] = totals[index]
+                .checked_add(order.base_lots_remaining.as_inner())
+                .ok_or(MarginError::Overflow)?;
+            u32::try_from(totals[index]).map_err(|_| MarginError::Overflow)?;
+            let (current, previous) = match order.side {
+                Side::Bid => (&mut bid, &mut previous_bid),
+                Side::Ask => (&mut ask, &mut previous_ask),
+            };
+            if previous.is_some_and(|price| match order.side {
+                Side::Bid => order.price_in_ticks > price,
+                Side::Ask => order.price_in_ticks < price,
+            }) {
+                return Err(MarginError::InvalidStateChange);
+            }
+            *previous = Some(order.price_in_ticks);
+            let capacity = match order.side {
+                Side::Bid if *current < SignedBaseLots::ZERO => current.abs_as_unsigned(),
+                Side::Ask if *current > SignedBaseLots::ZERO => current.abs_as_unsigned(),
+                _ => BaseLots::ZERO,
+            };
+            let quantity = if order.reduce_only {
+                order.base_lots_remaining.min(capacity)
+            } else {
+                order.base_lots_remaining
+            }
+            .checked_as_signed()?;
+            *current = match order.side {
+                Side::Bid => current.checked_add(quantity),
+                Side::Ask => current.checked_sub(quantity),
+            }
+            .ok_or(MarginError::Overflow)?;
+            max_long = max_long.max(*current);
+            min_short = min_short.min(*current);
+        }
+        let mut state = Self::from_orders(orders.iter().copied(), position);
+        state.ordered_bounds = Some((
+            position,
+            max_long.abs_as_unsigned(),
+            min_short.abs_as_unsigned(),
+        ));
+        Ok(state)
+    }
+
+    pub(crate) fn ordered_bounds(&self, position: SignedBaseLots) -> Option<(BaseLots, BaseLots)> {
+        self.ordered_bounds
+            .filter(|(snapshot, _, _)| *snapshot == position)
+            .map(|(_, long, short)| (long, short))
+    }
+
     /// Aggregate a trader's resting orders, applying the same invariants as
     /// the on-chain construction from the tracked trader position state.
     pub fn from_orders(
@@ -100,7 +166,7 @@ impl LimitOrderMarginState {
             total_reduce_only_ask_base_lots: BaseLots::ZERO,
             total_non_reduce_only_bid_base_lots: BaseLots::ZERO,
             total_reduce_only_bid_base_lots: BaseLots::ZERO,
-            _canonical: (),
+            ordered_bounds: None,
         }
     }
 

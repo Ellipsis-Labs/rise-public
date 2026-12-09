@@ -300,6 +300,9 @@ pub enum OrderModificationReason {
     /// (stop-loss, take-profit, or conditional-order IOC) that needed to free
     /// margin capacity in order to place the trigger order.
     StopLossCascade,
+    /// Reduce-only order reduced because the trader's orders ahead of it in
+    /// price-time priority already use the position it could reduce
+    ReduceOnlyUnfillable,
 }
 
 #[derive(Copy, Clone, BorshDeserialize, BorshSerialize, Debug)]

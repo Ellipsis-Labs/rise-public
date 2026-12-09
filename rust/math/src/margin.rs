@@ -210,6 +210,53 @@ pub struct LimitOrder {
 }
 
 impl LimitOrder {
+    /// Trading exposure from a complete order list with raw book sequence IDs.
+    /// Bids use descending encoded sequence IDs at equal prices; asks ascend.
+    pub fn ordered_margin_state(
+        orders: &[LimitOrder],
+        position: SignedBaseLots,
+    ) -> Result<LimitOrderMarginState, MarginError> {
+        let mut orders = orders.to_vec();
+        if orders
+            .iter()
+            .any(|order| (order.order_sequence_number >> 63 != 0) != (order.side == Side::Bid))
+        {
+            return Err(MarginError::InvalidStateChange);
+        }
+        orders.sort_by(|a, b| {
+            (a.side == Side::Ask)
+                .cmp(&(b.side == Side::Ask))
+                .then_with(|| {
+                    let priority = a
+                        .price
+                        .cmp(&b.price)
+                        .then_with(|| a.order_sequence_number.cmp(&b.order_sequence_number));
+                    if a.side == Side::Bid {
+                        priority.reverse()
+                    } else {
+                        priority
+                    }
+                })
+        });
+        if orders.windows(2).any(|pair| {
+            pair[0].side == pair[1].side
+                && pair[0].price == pair[1].price
+                && pair[0].order_sequence_number == pair[1].order_sequence_number
+        }) {
+            return Err(MarginError::InvalidStateChange);
+        }
+        let summaries: Vec<_> = orders
+            .iter()
+            .map(|order| LimitOrderSummary {
+                side: order.side,
+                price_in_ticks: order.price,
+                base_lots_remaining: order.base_lot_size,
+                reduce_only: order.reduce_only,
+            })
+            .collect();
+        LimitOrderMarginState::from_ordered_orders(&summaries, position)
+    }
+
     /// Aggregate a list of orders into a LimitOrderMarginState via the
     /// canonical [`LimitOrderMarginState::from_orders`] construction, which
     /// caps reduce-only totals by the position they can reduce.
@@ -242,7 +289,8 @@ pub struct OrderMargin {
     pub initial_trade_size: BaseLots,
     /// Remaining unfilled size
     pub trade_size_remaining: BaseLots,
-    /// Margin required for this specific order.
+    /// Standalone incremental exposure margin, excluding other orders and
+    /// adverse fill loss. These estimates are not additive.
     pub margin_requirement: QuoteLots,
     /// The margin factor applied to this order's notional value.
     pub margin_factor: BasisPoints,

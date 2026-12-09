@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.20.0 - 2026-12-08
+
+Source Phoenix commit: `5567adc8a394546d7ceec1fc95ccf807565d7139`
+
+### Summary
+
+- **math:** Initial-margin calculations now account for reduce-only orders. Previously only non-reduce-only order sizes counted toward margin. Now the order list is walked in price and time priority, and each reduce-only order is capped by the position still available to reduce. An ordinary order that would reverse the position after a reduce-only close is also reserved for. Withdrawal margin still uses the conservative aggregate quantities.
+- **math:** Added `LimitOrderMarginState::from_ordered_orders` and `LimitOrder::ordered_margin_state`. They build the priority-aware margin state from a complete order list and return a `MarginError` if the list is out of order, has duplicate sequence numbers, or overflows `u32`. Existing constructors such as `from_orders` and `LimitOrder::aggregate_margin_state` are unchanged.
+- **events:** Added the `OrderModificationReason::ReduceOnlyUnfillable` variant. It marks a reduce-only order that was reduced because the trader's earlier-priority orders already use the position it could reduce.
+- **ix:** The diagnostics catalog now recognizes the `CancelExcessReduceOnly` and `ForceCancelReduceOnlyTrader` instructions and the `TraderNotReduceOnly` error (code 16418).
+- **workspace:** All Rise crates are bumped to `0.20.0`.
+
+### Breaking Changes
+
+- `OrderModificationReason` has a new variant, `ReduceOnlyUnfillable`. Exhaustive `match` expressions on this enum will no longer compile without a new arm or a wildcard. Borsh-decoded events can now carry this variant.
+- Margin results change for traders with reduce-only orders: `initial_margin_for_asset` and related calculations can return different values than in `0.19.0`. Check any logic that compares them with fixed thresholds or cached values.
+
+### Consumer Notes
+
+- To get the new ordering-aware margin, build the margin state with `LimitOrder::ordered_margin_state` (raw book sequence IDs) or `LimitOrderMarginState::from_ordered_orders` (orders already in execution order). Aggregate-only states from `from_orders` don't carry ordering information.
+- `OrderMargin::margin_requirement` is now documented as a standalone incremental estimate that excludes other orders and adverse-fill loss. Don't sum these values across orders to get a total requirement.
+- Update any code that matches on instruction names or error codes from the diagnostics catalog to handle the new entries. The `0.20.0` version bump applies to every Rise crate, so update them together.
+
 ## v0.19.0 - 2026-12-07
 
 Source Phoenix commit: `6a6a29fbefa64b886db4234e312963b2e24ff8cd`
