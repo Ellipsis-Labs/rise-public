@@ -100,6 +100,8 @@ export interface UserBackstopLiquidationHistoryPoint extends UserLiquidationHist
   size: string;
   quoteSize: string;
   haircutRateBps: number;
+  /** Haircut the liquidatee paid the liquidator, in quote units; null from older servers. */
+  haircut?: string | null;
   liquidateeCollateralChange: string;
   liquidatorCollateralChange: string;
 }
@@ -154,6 +156,7 @@ const RawUserLiquidationHistoryPointSchema = z
     quoteLotsFilled: z.string().optional(),
     quoteSize: z.string().optional(),
     haircutRateBps: z.union([z.number(), z.string()]).optional(),
+    haircut: z.string().nullable().optional(),
     liquidateeCollateralChange: z.string().optional(),
     liquidatorCollateralChange: z.string().optional(),
     caller: z.string().optional(),
@@ -259,6 +262,7 @@ export const UserLiquidationHistoryPointSchema: z.ZodType<UserLiquidationHistory
             raw.haircutRateBps,
             "userLiquidationHistoryPoint.haircutRateBps"
           ),
+          haircut: raw.haircut ?? null,
           liquidateeCollateralChange: requireField(
             raw.liquidateeCollateralChange,
             "userLiquidationHistoryPoint.liquidateeCollateralChange"

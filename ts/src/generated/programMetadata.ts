@@ -886,6 +886,11 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
         "Liquidator deposit exceeds the permitted liquidation ceiling",
       ],
       [
+        28943,
+        "LiquidationPartialTransferNotAllowed",
+        "Only the backstop authority may transfer part of the position in market <asset_id>",
+      ],
+      [
         29185,
         "ClosePositionsAtLossTraderNotHighRisk",
         "At-loss trader is not high risk",
