@@ -4,9 +4,9 @@ use axum::extract::{OriginalUri, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use parking_lot::Mutex;
-use phoenix_rise::api::{PhoenixHttpClient, TraderKey};
+use phoenix_rise::api::{PhoenixHttpClient, SwapTransactionVersion, TraderKey};
 use phoenix_rise::types::prelude::{CollateralHistoryQueryParams, CollateralHistoryRequest};
-use phoenix_rise::types::swap::BuildSwapTransactionRequest;
+use phoenix_rise::types::swap::{BuildSwapTransactionRequest, InvalidSwapTransactionVersionError};
 use serde_json::{Value, json};
 use solana_pubkey::Pubkey;
 use tokio::net::TcpListener;
@@ -126,6 +126,98 @@ async fn collateral_clients_preserve_account_selection_and_mixed_asset_results()
         ]
     );
     server.abort();
+}
+
+/// Client-configured swap transaction version must apply to requests that leave
+/// `transaction_version` unset, while explicit per-request values override it.
+#[tokio::test]
+async fn collateral_swap_transaction_version_is_configurable_on_client_and_request() {
+    assert_eq!(
+        SwapTransactionVersion::default(),
+        SwapTransactionVersion::V0
+    );
+    assert_eq!(
+        SwapTransactionVersion::try_from(0),
+        Ok(SwapTransactionVersion::V0)
+    );
+    assert_eq!(
+        SwapTransactionVersion::try_from(1),
+        Ok(SwapTransactionVersion::V1)
+    );
+    assert_eq!(
+        SwapTransactionVersion::try_from(2),
+        Err(InvalidSwapTransactionVersionError(2))
+    );
+
+    let requests = Requests::default();
+    let app = Router::new()
+        .route("/v1/ix/swap", post(versioned_swap_handler))
+        .with_state(requests.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = PhoenixHttpClient::builder(format!("http://{}", listener.local_addr().unwrap()))
+        .with_swap_transaction_version(SwapTransactionVersion::V1)
+        .build()
+        .unwrap();
+    assert_eq!(
+        client.swap_transaction_version(),
+        Some(SwapTransactionVersion::V1)
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let authority = Pubkey::new_unique();
+
+    let base_request: BuildSwapTransactionRequest = serde_json::from_value(json!({
+        "authority": authority.to_string(),
+        "assetIn": "sol",
+        "assetOut": "quote",
+        "quantity": 0.5,
+    }))
+    .unwrap();
+    let v1_swap = client
+        .collateral()
+        .build_swap_transaction(&base_request)
+        .await
+        .unwrap();
+    assert_eq!(v1_swap.transaction_version, 1);
+    assert!(v1_swap.address_lookup_table_addresses.is_empty());
+
+    let v0_override = base_request
+        .clone()
+        .with_transaction_version(SwapTransactionVersion::V0);
+    let v0_swap = client
+        .collateral()
+        .build_swap_transaction(&v0_override)
+        .await
+        .unwrap();
+    assert_eq!(v0_swap.transaction_version, 0);
+    assert_eq!(v0_swap.address_lookup_table_addresses, vec!["lookup"]);
+
+    let recorded = requests.lock();
+    assert_eq!(
+        recorded[0].1.as_ref().unwrap()["transactionVersion"],
+        json!(1)
+    );
+    assert_eq!(
+        recorded[1].1.as_ref().unwrap()["transactionVersion"],
+        json!(0)
+    );
+    drop(recorded);
+    server.abort();
+}
+
+async fn versioned_swap_handler(
+    State(requests): State<Requests>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let version = body["transactionVersion"].as_u64().unwrap_or(0);
+    requests
+        .lock()
+        .push(("/v1/ix/swap".to_string(), Some(body)));
+    let mut response: Value = serde_json::from_str(SWAP).unwrap();
+    response["transactionVersion"] = json!(version);
+    if version == 1 {
+        response["addressLookupTableAddresses"] = json!([]);
+    }
+    Json(response)
 }
 
 async fn swap_handler(State(requests): State<Requests>, Json(body): Json<Value>) -> Json<Value> {

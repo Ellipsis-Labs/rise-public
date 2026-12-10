@@ -142,7 +142,10 @@ pub mod prelude {
         CreateServiceAccountRequest, CreateServiceKeyRequest, ServiceAccountDto,
         ServiceAccountKeyDto, ServiceAccountResponse, UpdateStatusRequest,
     };
-    pub use super::swap::{BuildSwapTransactionRequest, BuildSwapTransactionResponse, SwapAsset};
+    pub use super::swap::{
+        BuildSwapTransactionRequest, BuildSwapTransactionResponse,
+        InvalidSwapTransactionVersionError, SwapAsset, SwapTransactionVersion,
+    };
     pub use super::trader::{
         CapabilityAccess, CooldownStatus, OrderHistoryDelta, TradeHistoryDelta,
         TraderCapabilitiesView, TraderStateCapabilities, TraderStateConditionalStopLossTrigger,

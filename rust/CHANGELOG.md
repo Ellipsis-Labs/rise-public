@@ -3,6 +3,28 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.21.1 - 2026-12-10
+
+Source Phoenix commit: `443d9b296412e30b756c10bfaa857ac287a1e7ac`
+
+### Summary
+
+- Added a `SwapTransactionVersion` enum (`V0` default, `V1`) in `types`, along with an `InvalidSwapTransactionVersionError` type and `TryFrom<u8>` / `Into<u8>` conversions. Both types are re-exported from `api` and the `types` prelude.
+- `api` clients can now set a default Solana transaction version for `/v1/ix/swap`, either with `PhoenixHttpClientBuilder::with_swap_transaction_version` or with `PhoenixHttpClient::{set_swap_transaction_version, with_swap_transaction_version, swap_transaction_version}`.
+- `CollateralClient::build_swap_transaction` now sends the client's default version when `transaction_version` is `None`. A version set on the request takes precedence.
+- Added `BuildSwapTransactionRequest::with_transaction_version` as a typed helper for setting the version per request.
+- The `swap_collateral` example in `sdk` reads `PHOENIX_SWAP_TRANSACTION_VERSION` (`0` or `1`) to request a Solana v1 (SIMD-0385) swap transaction. All Rise Rust crates move to `0.21.1`.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- Nothing changes unless you configure a client default or set a version on the request. Without either, the server default (v0, with address lookup tables) still applies.
+- With a v1 transaction, the response has no address lookup table addresses, and compute budget is carried in the message config rather than in compute-budget instructions. Check that your signing and submission code handles v1 messages before enabling them.
+- `BuildSwapTransactionRequest::transaction_version` is still a raw `Option<u8>`. Use `SwapTransactionVersion::try_from(u8)` to validate untrusted values. Anything other than `0` or `1` returns `InvalidSwapTransactionVersionError`.
+
 ## v0.21.0 - 2026-12-10
 
 Source Phoenix commit: `8bbb83cec51c12007df989faf7b3fcb4497b56a1`

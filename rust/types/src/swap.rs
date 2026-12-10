@@ -1,8 +1,65 @@
 //! Request/response types for the swap transaction builder endpoint.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ix::ApiInstructionResponse;
+
+/// Solana transaction wire format requested from `/v1/ix/swap`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SwapTransactionVersion {
+    /// Version 0 message with address lookup tables and compute-budget
+    /// instructions (server default).
+    #[default]
+    V0 = 0,
+    /// Version 1 message (SIMD-0385) with inline addresses and compute budget
+    /// carried in the message config.
+    V1 = 1,
+}
+
+impl SwapTransactionVersion {
+    /// Wire integer representation (`0` or `1`).
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+impl From<SwapTransactionVersion> for u8 {
+    fn from(version: SwapTransactionVersion) -> Self {
+        version.as_u8()
+    }
+}
+
+/// Error returned when a wire transaction version is not `0` or `1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidSwapTransactionVersionError(pub u8);
+
+impl fmt::Display for InvalidSwapTransactionVersionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unsupported swap transaction version {}; expected 0 or 1",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidSwapTransactionVersionError {}
+
+impl TryFrom<u8> for SwapTransactionVersion {
+    type Error = InvalidSwapTransactionVersionError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::V0),
+            1 => Ok(Self::V1),
+            other => Err(InvalidSwapTransactionVersionError(other)),
+        }
+    }
+}
 
 /// Collateral assets accepted by the swap transaction builder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +147,15 @@ pub struct BuildSwapTransactionRequest {
     /// compute-budget instructions. Other values are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transaction_version: Option<u8>,
+}
+
+impl BuildSwapTransactionRequest {
+    /// Sets the requested Solana transaction version (`0` or `1`).
+    #[must_use]
+    pub fn with_transaction_version(mut self, version: SwapTransactionVersion) -> Self {
+        self.transaction_version = Some(version.as_u8());
+        self
+    }
 }
 
 /// Response payload for /v1/ix/swap.

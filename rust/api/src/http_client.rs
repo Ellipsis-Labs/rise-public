@@ -28,6 +28,7 @@ use phoenix_rise_types::prelude::{
     PlaceStopLossOrderRequest, PnlPoint, PnlQueryParams, TpSlOrderConfig, TradeHistoryQueryParams,
     TradeHistoryResponse, UserLiquidationHistoryQueryParams, UserLiquidationHistoryResponse,
 };
+use phoenix_rise_types::swap::SwapTransactionVersion;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use solana_instruction::Instruction;
@@ -327,6 +328,7 @@ pub(crate) struct HttpClientInner {
     auth: Option<Arc<PhoenixServiceAuthClient>>,
     pub rate_limit_retry: RateLimitRetryConfig,
     pub rate_limit_cooldown_config: RateLimitCooldownConfig,
+    pub swap_transaction_version: Option<SwapTransactionVersion>,
     rate_limit_cooldown: Arc<RateLimitCooldown>,
     market_symbols: Arc<tokio::sync::RwLock<HashMap<String, String>>>,
 }
@@ -492,6 +494,7 @@ pub struct PhoenixHttpClientBuilder {
     pub(crate) auth: Option<PhoenixHttpAuthConfig>,
     rate_limit_retry: RateLimitRetryConfig,
     rate_limit_cooldown: Option<RateLimitCooldownConfig>,
+    swap_transaction_version: Option<SwapTransactionVersion>,
     #[cfg(feature = "opentelemetry")]
     trace_context_provider: Option<crate::transport::TraceContextProvider>,
 }
@@ -503,6 +506,7 @@ impl PhoenixHttpClientBuilder {
             auth: None,
             rate_limit_retry: RateLimitRetryConfig::default(),
             rate_limit_cooldown: None,
+            swap_transaction_version: None,
             #[cfg(feature = "opentelemetry")]
             trace_context_provider: None,
         }
@@ -600,6 +604,13 @@ impl PhoenixHttpClientBuilder {
         self.with_rate_limit_cooldown_enabled(false)
     }
 
+    /// Sets the default Solana transaction version for `/v1/ix/swap` requests
+    /// whose `transaction_version` is `None`.
+    pub fn with_swap_transaction_version(mut self, version: SwapTransactionVersion) -> Self {
+        self.swap_transaction_version = Some(version);
+        self
+    }
+
     /// Sets the OpenTelemetry parent context provider used for outbound API
     /// request spans and trace header propagation.
     #[cfg(feature = "opentelemetry")]
@@ -666,6 +677,7 @@ impl PhoenixHttpClientBuilder {
                 auth,
                 rate_limit_retry: self.rate_limit_retry,
                 rate_limit_cooldown_config,
+                swap_transaction_version: self.swap_transaction_version,
                 rate_limit_cooldown: Arc::new(RateLimitCooldown::default()),
                 market_symbols: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             },
@@ -812,6 +824,24 @@ impl PhoenixHttpClient {
     /// Returns the current client-wide rate-limit cooldown configuration.
     pub fn rate_limit_cooldown_config(&self) -> &RateLimitCooldownConfig {
         &self.inner.rate_limit_cooldown_config
+    }
+
+    /// Sets the default Solana transaction version for `/v1/ix/swap` requests
+    /// that leave `transaction_version` unset.
+    pub fn set_swap_transaction_version(&mut self, version: Option<SwapTransactionVersion>) {
+        self.inner.swap_transaction_version = version;
+    }
+
+    /// Builder-style variant of [`Self::set_swap_transaction_version`].
+    pub fn with_swap_transaction_version(mut self, version: SwapTransactionVersion) -> Self {
+        self.inner.swap_transaction_version = Some(version);
+        self
+    }
+
+    /// Returns the default Solana transaction version for `/v1/ix/swap`
+    /// requests, if configured.
+    pub fn swap_transaction_version(&self) -> Option<SwapTransactionVersion> {
+        self.inner.swap_transaction_version
     }
 
     /// GET a typed JSON response using the client's configured rate-limit

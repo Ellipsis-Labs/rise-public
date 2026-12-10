@@ -36,11 +36,13 @@
 //!   cargo run -p phoenix-rise --example swap_collateral -- SOL USDC 100000000
 //!
 //! Assets are `SOL`, `USDC`, or an SPL mint address. The amount is in native
-//! units of the input asset (lamports, USDC atoms, or mint atoms).
+//! units of the input asset (lamports, USDC atoms, or mint atoms). Set
+//! `PHOENIX_SWAP_TRANSACTION_VERSION=1` to request a Solana v1 (SIMD-0385)
+//! swap transaction instead of the default v0.
 
 use std::str::FromStr;
 
-use phoenix_rise::api::{PhoenixHttpClient, PhoenixWSClient};
+use phoenix_rise::api::{PhoenixHttpClient, PhoenixWSClient, SwapTransactionVersion};
 use phoenix_rise::core::{PhoenixMetadata, Trader, TraderKey};
 use phoenix_rise::math::{
     CollateralSwap, CollateralSwapAsset, NATIVE_SOL_ASSET_INDEX, is_collateral_swap_allowed,
@@ -88,7 +90,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let amount_in: u64 = amount.parse()?;
     let authority = Pubkey::from_str(&std::env::var("PHOENIX_AUTHORITY")?)?;
 
-    let http = PhoenixHttpClient::new_from_env_with_auth()?;
+    let mut http = PhoenixHttpClient::new_from_env_with_auth()?;
+    if let Ok(raw_version) = std::env::var("PHOENIX_SWAP_TRANSACTION_VERSION") {
+        let trimmed = raw_version.trim();
+        if !trimmed.is_empty() {
+            let parsed = trimmed.parse::<u8>().map_err(|e| {
+                format!("invalid PHOENIX_SWAP_TRANSACTION_VERSION '{trimmed}': {e}")
+            })?;
+            http.set_swap_transaction_version(Some(SwapTransactionVersion::try_from(parsed)?));
+        }
+    }
     let mut metadata =
         PhoenixMetadata::from_exchange_snapshot(&http.get_exchange_snapshot().await?)?;
     let (asset_in, input) = parse_asset(from, &metadata)?;

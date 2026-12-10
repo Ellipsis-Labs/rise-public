@@ -92,6 +92,7 @@ pub use http_client::{
 pub use http_error::PhoenixHttpError;
 pub use metadata::{PhoenixMetadata, SpotCollateralSource, SpotCollateralSources};
 pub use phoenix_rise_types::exchange::{ExchangeKeysView, ExchangeMarketConfig, ExchangeView};
+pub use phoenix_rise_types::swap::{InvalidSwapTransactionVersionError, SwapTransactionVersion};
 pub use routes::{
     ActivateReferralTxRequest, ActivateReferralTxResponse, ApiAccountMeta, ApiInstructionResponse,
     BuildRegisterIxsRequest, BuildRegisterIxsResponse, CandlesClient, CollateralClient,
