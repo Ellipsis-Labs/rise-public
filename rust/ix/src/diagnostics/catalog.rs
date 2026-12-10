@@ -302,6 +302,7 @@ program_catalog! {
             28940 => ("LiquidationNoTransferFeeTier", "Market <asset_id> has no liquidation transfer fee tier"),
             28941 => ("LiquidationDepositBelowMinimum", "Liquidator deposit is below the discounted oracle liquidation price"),
             28942 => ("LiquidationDepositAboveCeiling", "Liquidator deposit exceeds the permitted liquidation ceiling"),
+            28943 => ("LiquidationPartialTransferNotAllowed", "Only the backstop authority may transfer part of the position in market <asset_id>"),
             29185 => ("ClosePositionsAtLossTraderNotHighRisk", "At-loss trader is not high risk"),
             29186 => ("ClosePositionsAtLossTraderUnderwater", "At-loss trader is underwater"),
             29187 => ("ClosePositionsInProfitTraderUnderwater", "In-profit trader is underwater"),

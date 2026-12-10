@@ -3,6 +3,26 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.21.0 - 2026-12-10
+
+Source Phoenix commit: `8bbb83cec51c12007df989faf7b3fcb4497b56a1`
+
+### Summary
+
+- Rust release `0.21.0` is a shared version bump across all Rise Rust crates (from `0.20.1`).
+- `ix`: The diagnostics catalog has a new program error, `28943` (`LiquidationPartialTransferNotAllowed`). It is returned when a non-backstop authority tries to transfer only part of a position in a market.
+- `types`: `UserLiquidationHistoryPoint` has a new optional `haircut` field (`Option<String>`). It is omitted from serialized output when `None`.
+
+### Breaking Changes
+
+- `types`: `UserLiquidationHistoryPoint` has a new public field, `haircut`. Code that builds this struct with a struct literal must set it. Code that destructures it without `..` must be updated.
+
+### Consumer Notes
+
+- Upgrade all `phoenix-rise*` crates to `0.21.0` together, because they share one workspace version.
+- Handle error code `28943` if you match on program error codes. Partial liquidation transfers from non-backstop authorities now surface this diagnostic.
+- `haircut` is a string, like the other liquidation amount fields. It is absent from JSON when the API does not return it, and it sits alongside the existing `haircut_rate_bps`.
+
 ## v0.20.1 - 2026-12-10
 
 Source Phoenix commit: `fc8e4b8da017b7cc0cdbe8f169f1c08ca1f8819c`
