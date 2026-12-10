@@ -98,6 +98,7 @@ fn test_apply_snapshot() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     };
 
@@ -157,6 +158,7 @@ fn test_apply_delta_updates_position() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 
@@ -188,6 +190,7 @@ fn test_apply_delta_updates_position() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12346,
+        slot_index: None,
         content: TraderStatePayload::Delta(delta),
     });
 
@@ -238,6 +241,7 @@ fn test_apply_delta_closes_position() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 
@@ -271,6 +275,7 @@ fn test_apply_delta_closes_position() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12346,
+        slot_index: None,
         content: TraderStatePayload::Delta(delta),
     });
 
@@ -312,6 +317,7 @@ fn test_stale_delta_ignored() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 
@@ -339,6 +345,7 @@ fn test_stale_delta_ignored() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12346,
+        slot_index: None,
         content: TraderStatePayload::Delta(delta),
     });
 
@@ -399,6 +406,7 @@ fn test_multiple_subaccounts() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 
@@ -448,6 +456,7 @@ fn test_cooldown_status_snapshot_and_delta() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 
@@ -480,6 +489,7 @@ fn test_cooldown_status_snapshot_and_delta() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12346,
+        slot_index: None,
         content: TraderStatePayload::Delta(delta_preserve),
     });
 
@@ -514,6 +524,7 @@ fn test_cooldown_status_snapshot_and_delta() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12347,
+        slot_index: None,
         content: TraderStatePayload::Delta(delta_update),
     });
 
@@ -597,6 +608,7 @@ fn trader_state_cache_preserves_triggers_and_conditional_order_metadata() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 
@@ -681,6 +693,7 @@ fn isolated_subaccount_selection_is_deterministic() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 
@@ -738,6 +751,7 @@ fn isolated_empty_subaccount_ties_choose_lowest_index() {
         authority: key.authority_string(),
         trader_pda_index: 0,
         slot: 12345,
+        slot_index: None,
         content: TraderStatePayload::Snapshot(snapshot),
     });
 

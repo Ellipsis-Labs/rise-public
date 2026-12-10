@@ -25,6 +25,8 @@ pub struct TraderStateServerMessage {
     pub authority: String,
     pub trader_pda_index: u8,
     pub slot: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_index: Option<u32>,
     #[serde(flatten)]
     pub content: TraderStatePayload,
 }

@@ -3,6 +3,24 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.20.1 - 2026-12-10
+
+Source Phoenix commit: `fc8e4b8da017b7cc0cdbe8f169f1c08ca1f8819c`
+
+### Summary
+
+- Rust `types`: `TraderStateServerMessage` has a new optional `slot_index: Option<u32>` field, which is sent alongside `slot` on trader-state WebSocket messages. It deserializes as `None` when the server omits it, and it is left out when serializing `None`.
+- Release 0.20.1: all Rise Rust crates are bumped to 0.20.1 as one shared version. The workspace dependency pins are updated to match. The `sdk` changes are limited to tests.
+
+### Breaking Changes
+
+- `types`: `TraderStateServerMessage` is a public struct with all-public fields and gained a field. Code that builds it with a struct literal, such as test fixtures or mocks, must now set `slot_index` (use `slot_index: None` to keep the old behavior). Exhaustive destructuring without `..` also needs updating. The wire format is unchanged for existing JSON payloads.
+
+### Consumer Notes
+
+- Read `slot_index` to order or deduplicate multiple trader-state updates that share the same `slot`. It is `None` when the server doesn't provide it, so handle that case.
+- Pin all `phoenix-rise*` crates to `0.20.1` together to avoid mismatched versions.
+
 ## v0.20.0 - 2026-12-08
 
 Source Phoenix commit: `5567adc8a394546d7ceec1fc95ccf807565d7139`
