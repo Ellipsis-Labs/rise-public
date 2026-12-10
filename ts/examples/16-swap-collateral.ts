@@ -27,6 +27,8 @@
  *   PHOENIX_SERVICE_ACCOUNT_CREDENTIAL, or PHOENIX_SERVICE_ACCOUNT_CLIENT_ID,
  *   PHOENIX_SERVICE_ACCOUNT_KEY_ID and PHOENIX_SERVICE_ACCOUNT_PRIVATE_KEY
  *                     service-account credential for step 1
+ *   PHOENIX_SWAP_TRANSACTION_VERSION
+ *                     optional Solana transaction version (`0` or `1`, default `0`)
  */
 
 import {
@@ -46,6 +48,7 @@ import {
   type CollateralSwapAsset,
   type SubaccountMarginInputs,
   type SwapAsset,
+  type SwapTransactionVersion,
 } from "@/index";
 import { address } from "@solana/kit";
 
@@ -105,11 +108,26 @@ const inputsAfter = (
   nativeSolCollateralLamports: undefined,
 });
 
+const parseSwapTransactionVersion = (
+  raw: string | undefined
+): SwapTransactionVersion | undefined => {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  if (raw === "0") return 0;
+  if (raw === "1") return 1;
+  throw new Error(
+    `PHOENIX_SWAP_TRANSACTION_VERSION must be 0 or 1, got ${raw}`
+  );
+};
+
 async function main() {
+  const swapTransactionVersion = parseSwapTransactionVersion(
+    process.env.PHOENIX_SWAP_TRANSACTION_VERSION
+  );
   const client = createPhoenixClient({
     apiUrl: process.env.PHOENIX_API_URL ?? "https://perp-api.phoenix.trade",
     exchangeMetadata: { stream: false },
     auth: true,
+    swapTransactionVersion,
   });
   try {
     const assetIn = toSwapAsset(inArg);
@@ -158,6 +176,7 @@ async function main() {
     });
     console.log({
       signer: plan.signer,
+      transactionVersion: plan.transactionVersion,
       minAmountOutAtoms: plan.minAmountOutAtoms,
       expectedAmountOutAtoms: plan.expectedAmountOutAtoms,
       transactionBytes: plan.transaction.length,

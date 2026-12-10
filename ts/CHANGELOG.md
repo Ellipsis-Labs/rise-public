@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.16.0 - 2026-12-10
+
+Source Phoenix commit: `443d9b296412e30b756c10bfaa857ac287a1e7ac`
+
+### Summary
+
+- Collateral swap builders now support Solana v1 (SIMD-0385) inline transactions alongside the default v0 lookup-table transactions. Select the version per request with `transactionVersion: 0 | 1`.
+- You can set a default swap transaction version with `swapTransactionVersion` on `createPhoenixClient`, `PhoenixHttpClient`, or `V1CollateralClient`. It applies to both `buildSwapTransaction` and `buildValidatedSwapTransaction`, and a per-request value overrides it.
+- `buildValidatedSwapTransaction` now verifies v1 transactions on the compiled wire bytes before returning a plan. Checks include the version, the unknown config bits, trailing bytes, and that every swap account is static and matches the validated instruction. The returned `CollateralSwapPlan` exposes the verified `transactionVersion`.
+- New exports: `SwapTransactionVersion`, `SwapTransactionVersionSchema`, and `V1CollateralClientConfig`. The `16-swap-collateral.ts` example reads an optional `PHOENIX_SWAP_TRANSACTION_VERSION` env var.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- Omitting `transactionVersion` keeps the existing v0 behavior, so current callers need no changes.
+- Validation is stricter for all versions. `buildValidatedSwapTransaction` now rejects transactions with trailing bytes after the message or after the transaction. It also rejects a response whose `transactionVersion` differs from the one requested.
+- A v1 swap plan is rejected if it contains ComputeBudget instructions, since v1 carries compute budget in the message config. Do not add them when handling v1 plans.
+- `CollateralSwapPlanRequest.transactionVersion` is widened from `0` to `0 | 1`. `CollateralSwapPlan.transactionVersion` is a new optional field.
+- `PhoenixHttpClientConfig` gains an optional `swapTransactionVersion`. `V1CollateralClient` constructor accepts an optional second `config` argument and throws if given a value other than `0` or `1`.
+
 ## v0.15.2 - 2026-12-10
 
 Source Phoenix commit: `8bbb83cec51c12007df989faf7b3fcb4497b56a1`

@@ -5,7 +5,9 @@ import {
 import { post, type HttpTransport } from "@/http/transport";
 import {
   BuildSwapTransactionRequestSchema,
+  SwapTransactionVersionSchema,
   type BuildSwapTransactionRequest,
+  type SwapTransactionVersion,
 } from "./swap";
 import { encodeSwapNative } from "@/core/ixBuilders/NativeSol/codec";
 import {
@@ -61,6 +63,8 @@ const SYSTEM_TRANSFER_DATA_LENGTH = 4 + 8;
 const SPL_TOKEN_CLOSE_ACCOUNT_INSTRUCTION = 9;
 const CREATE_ATA_IDEMPOTENT_INSTRUCTION = 1;
 const SWAP_NATIVE_QUOTE_HEADER_LENGTH = 8 + 1 + 8 + 8;
+/** SIMD-0385 v1 config mask bits: priority fee (0..1), CU limit (2), loaded accounts (3), heap (4). */
+const KNOWN_V1_CONFIG_MASK = 0b11111;
 
 /**
  * Account indices for swap instructions with the same amount and direction header.
@@ -114,6 +118,7 @@ const SWAP_SPOT_WITH_SPOT_LAYOUT: SwapInstructionLayout = {
 
 const SwapPlanResponseSchema = z.object({
   transaction: z.string().min(1),
+  transactionVersion: SwapTransactionVersionSchema.optional(),
   instructions: ApiInstructionResponseSchema.array(),
   addressLookupTableAddresses: z.array(z.string()),
   amountInAtoms: z.number().int().safe().positive(),
@@ -139,7 +144,12 @@ export interface CollateralSwapPlanRequest extends Omit<
   | "collateralAmountAtoms"
 > {
   amountAtoms: number;
-  transactionVersion?: 0;
+  /**
+   * Solana transaction version requested from `/v1/ix/swap` and verified on
+   * the compiled wire bytes (`0` with lookup tables, or `1` inline SIMD-0385
+   * message). Defaults to `0`.
+   */
+  transactionVersion?: SwapTransactionVersion;
   traderSubaccountIndex?: 0;
   feePayer: string;
   traderAccount: string;
@@ -171,6 +181,8 @@ export interface CollateralSwapPlan {
   sponsorshipAttestation?: string;
   /** Base64 unsigned transaction compiled by the API, paid by `feePayer`. */
   transaction: string;
+  /** Wire transaction version verified on `transaction` (`0` or `1`). */
+  transactionVersion?: SwapTransactionVersion;
   /** Expiry of the exact compiled blockhash, when supplied by the API. */
   lifetime?: TransactionWithBlockhashLifetime["lifetimeConstraint"];
 }
@@ -357,18 +369,41 @@ const decodeSystemTransferLamports = (
   return getU64Decoder().read(bytes, 4)[0];
 };
 
+const resolveExpectedTransactionVersion = (
+  transactionVersion: unknown
+): SwapTransactionVersion => {
+  if (transactionVersion === undefined) return 0;
+  if (transactionVersion === 0 || transactionVersion === 1) {
+    return transactionVersion;
+  }
+  throw new CollateralSwapPlanError("transaction_mismatch", {
+    transactionVersion,
+  });
+};
+
 // The API compiles the planner's setup and cleanup instructions around the
-// packed swap: compute budget, the sponsor's rent advance to the signer for
-// the staging token accounts, the parrot temp account that stages the quote,
-// then (after the swap) the temp account's close and the advance's repayment.
-// Every other leg of the route runs inside the swap instruction itself.
-const WRAPPER_PROGRAM_ADDRESSES: ReadonlySet<string> = new Set([
+// packed swap: compute budget (v0 only; v1 carries compute budget in its
+// message config), the sponsor's rent advance to the signer for the staging
+// token accounts, the parrot temp account that stages the quote, then (after
+// the swap) the temp account's close and the advance's repayment. Every other
+// leg of the route runs inside the swap instruction itself.
+const WRAPPER_PROGRAM_ADDRESSES_V1: ReadonlySet<string> = new Set([
   SPL_ATA_PROGRAM_ADDRESS,
-  COMPUTE_BUDGET_PROGRAM_ADDRESS,
   PARROT_PROGRAM_ADDRESS,
   SPL_TOKEN_PROGRAM_ADDRESS,
   SYSTEM_PROGRAM_ADDRESS,
 ]);
+
+const WRAPPER_PROGRAM_ADDRESSES_V0: ReadonlySet<string> = new Set([
+  ...WRAPPER_PROGRAM_ADDRESSES_V1,
+  COMPUTE_BUDGET_PROGRAM_ADDRESS,
+]);
+
+interface NormalizedCompiledInstruction {
+  readonly programAddressIndex: number;
+  readonly accountIndices: readonly number[];
+  readonly data: ArrayLike<number> | undefined;
+}
 
 // The attested transaction is what gets signed and submitted, so it must
 // carry the validated swap instruction unchanged, be paid by the sponsor, and
@@ -381,6 +416,7 @@ const WRAPPER_PROGRAM_ADDRESSES: ReadonlySet<string> = new Set([
 const validateCompiledTransaction = (
   transaction: string,
   {
+    expectedTransactionVersion,
     feePayer,
     layout,
     signer,
@@ -388,6 +424,7 @@ const validateCompiledTransaction = (
     canCreateDestinationAta,
     phoenixProgramAddress,
   }: {
+    expectedTransactionVersion: SwapTransactionVersion;
     feePayer: string;
     layout: SwapInstructionLayout;
     signer: Address;
@@ -400,17 +437,60 @@ const validateCompiledTransaction = (
     ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]
   >;
   try {
-    const { messageBytes } = getTransactionDecoder().decode(
-      getBase64Encoder().encode(transaction)
-    );
-    decoded = getCompiledTransactionMessageDecoder().decode(messageBytes);
-  } catch {
+    const rawBytes = getBase64Encoder().encode(transaction);
+    const [{ messageBytes }, transactionEndOffset] =
+      getTransactionDecoder().read(rawBytes, 0);
+    if (transactionEndOffset !== rawBytes.length) {
+      throw new CollateralSwapPlanError("transaction_mismatch");
+    }
+    const [message, messageEndOffset] =
+      getCompiledTransactionMessageDecoder().read(messageBytes, 0);
+    if (messageEndOffset !== messageBytes.length) {
+      throw new CollateralSwapPlanError("transaction_mismatch");
+    }
+    decoded = message;
+  } catch (error) {
+    if (error instanceof CollateralSwapPlanError) throw error;
     throw new CollateralSwapPlanError("transaction_mismatch");
   }
-  if (decoded.version !== 0) {
-    throw new CollateralSwapPlanError("transaction_mismatch");
+  if (decoded.version !== expectedTransactionVersion) {
+    throw new CollateralSwapPlanError("transaction_mismatch", {
+      expectedTransactionVersion,
+      actualTransactionVersion: decoded.version,
+    });
   }
+  if (
+    decoded.version === 1 &&
+    (decoded.configMask & ~KNOWN_V1_CONFIG_MASK) !== 0
+  ) {
+    throw new CollateralSwapPlanError("transaction_mismatch", {
+      configMask: decoded.configMask,
+    });
+  }
+
+  const instructions: readonly NormalizedCompiledInstruction[] =
+    decoded.version === 1
+      ? decoded.instructionHeaders.map((header, index) => {
+          const payload = decoded.instructionPayloads[index];
+          if (payload === undefined) {
+            throw new CollateralSwapPlanError("transaction_mismatch");
+          }
+          return {
+            programAddressIndex: header.programAccountIndex,
+            accountIndices: payload.instructionAccountIndices,
+            data: payload.instructionData,
+          };
+        })
+      : decoded.instructions.map((instruction) => ({
+          programAddressIndex: instruction.programAddressIndex,
+          accountIndices: instruction.accountIndices ?? [],
+          data: instruction.data,
+        }));
   const message = decoded;
+  const wrapperProgramAddresses =
+    expectedTransactionVersion === 1
+      ? WRAPPER_PROGRAM_ADDRESSES_V1
+      : WRAPPER_PROGRAM_ADDRESSES_V0;
 
   if (message.staticAccounts[0] !== feePayer) {
     throw new CollateralSwapPlanError("fee_payer_mismatch", {
@@ -429,7 +509,7 @@ const validateCompiledTransaction = (
     });
   }
 
-  const phoenixInstructions = message.instructions.filter(
+  const phoenixInstructions = instructions.filter(
     (instruction) =>
       message.staticAccounts[instruction.programAddressIndex] ===
       phoenixProgramAddress
@@ -440,23 +520,35 @@ const validateCompiledTransaction = (
     message.staticAccounts[compiledSwapAccountIndices[layout.signerIndex]];
   const compiledTraderAccount =
     message.staticAccounts[compiledSwapAccountIndices[layout.traderIndex]];
-  // A spot mint usually sits in a lookup table, out of reach here, but the
-  // custody ATA derived from it must be static: pin every static key to the
-  // validated instruction so the signed swap cannot move a different asset.
-  const compiledSpotKeysMatch =
-    layout.spotAccounts.length === 0 ||
-    (layout.spotAccounts.every(
-      ({ custodyAtaIndex }) =>
-        message.staticAccounts[compiledSwapAccountIndices[custodyAtaIndex]] !==
-        undefined
-    ) &&
-      compiledSwapAccountIndices.length === swapInstruction.keys.length &&
-      compiledSwapAccountIndices.every((accountIndex, keyIndex) => {
-        const key = message.staticAccounts[accountIndex];
-        return (
-          key === undefined || key === swapInstruction.keys[keyIndex]?.pubkey
-        );
-      }));
+  // In v1 every account is static (no lookup tables), so pin every swap key
+  // directly. In v0 a spot mint usually sits in a lookup table, out of reach
+  // here, while the custody ATA derived from it must be static: pin every
+  // static key to the validated instruction so the signed swap cannot move a
+  // different asset.
+  const compiledSwapKeysMatch =
+    expectedTransactionVersion === 1
+      ? compiledSwapAccountIndices.length === swapInstruction.keys.length &&
+        compiledSwapAccountIndices.every((accountIndex, keyIndex) => {
+          const key = message.staticAccounts[accountIndex];
+          return (
+            key !== undefined && key === swapInstruction.keys[keyIndex]?.pubkey
+          );
+        })
+      : layout.spotAccounts.length === 0 ||
+        (layout.spotAccounts.every(
+          ({ custodyAtaIndex }) =>
+            message.staticAccounts[
+              compiledSwapAccountIndices[custodyAtaIndex]
+            ] !== undefined
+        ) &&
+          compiledSwapAccountIndices.length === swapInstruction.keys.length &&
+          compiledSwapAccountIndices.every((accountIndex, keyIndex) => {
+            const key = message.staticAccounts[accountIndex];
+            return (
+              key === undefined ||
+              key === swapInstruction.keys[keyIndex]?.pubkey
+            );
+          }));
   if (
     phoenixInstructions.length !== 1 ||
     compiledSwap?.data === undefined ||
@@ -464,7 +556,7 @@ const validateCompiledTransaction = (
     compiledSigner !== signer ||
     compiledTraderAccount !==
       swapInstruction.keys[layout.traderIndex]?.pubkey ||
-    !compiledSpotKeysMatch
+    !compiledSwapKeysMatch
   ) {
     throw new CollateralSwapPlanError("transaction_mismatch", {
       phoenixInstructionCount: phoenixInstructions.length,
@@ -481,7 +573,7 @@ const validateCompiledTransaction = (
   let createdDestinationAta = false;
   let reachedSwap = false;
   const destinationSpot = layout.spotAccounts.at(-1);
-  for (const instruction of message.instructions) {
+  for (const instruction of instructions) {
     const programAddress =
       message.staticAccounts[instruction.programAddressIndex];
     if (programAddress === phoenixProgramAddress) {
@@ -490,16 +582,22 @@ const validateCompiledTransaction = (
     }
     if (
       programAddress === undefined ||
-      !WRAPPER_PROGRAM_ADDRESSES.has(programAddress)
+      !wrapperProgramAddresses.has(programAddress)
     ) {
       throw new CollateralSwapPlanError("transaction_mismatch", {
         disallowedProgram: programAddress,
       });
     }
-    const accountIndices = instruction.accountIndices ?? [];
+    const accountIndices = instruction.accountIndices;
     const accounts = accountIndices.map(
       (index) => message.staticAccounts[index]
     );
+    if (
+      expectedTransactionVersion === 1 &&
+      accounts.some((account) => account === undefined)
+    ) {
+      throw new CollateralSwapPlanError("transaction_mismatch");
+    }
     if (programAddress === SPL_ATA_PROGRAM_ADDRESS) {
       // The planner can initialize the spot custody account before the swap.
       // Compare compiled indices so lookup-table accounts are bound as well.
@@ -597,6 +695,19 @@ const validateCollateralSwapPlan = (
     });
   }
 
+  const expectedTransactionVersion = resolveExpectedTransactionVersion(
+    expectations.transactionVersion
+  );
+  if (
+    plan.transactionVersion !== undefined &&
+    plan.transactionVersion !== expectedTransactionVersion
+  ) {
+    throw new CollateralSwapPlanError("transaction_mismatch", {
+      expectedTransactionVersion,
+      actualTransactionVersion: plan.transactionVersion,
+    });
+  }
+
   const layout = getSwapLayout(expectations);
   const { signer, swapInstruction } = validateSwapInstruction(
     plan,
@@ -604,6 +715,7 @@ const validateCollateralSwapPlan = (
     layout
   );
   const transactionBlockhash = validateCompiledTransaction(plan.transaction, {
+    expectedTransactionVersion,
     feePayer,
     layout,
     signer,
@@ -628,6 +740,7 @@ const validateCollateralSwapPlan = (
     signer,
     sponsorshipAttestation: plan.sponsorshipAttestation ?? undefined,
     transaction: plan.transaction,
+    transactionVersion: expectedTransactionVersion,
     lifetime:
       plan.lastValidBlockHeight === undefined
         ? undefined
@@ -723,12 +836,10 @@ export async function fetchCollateralSwapPlan(
   ) {
     throw new CollateralSwapPlanError("mint_mismatch");
   }
+  resolveExpectedTransactionVersion(request.transactionVersion);
   const body = BuildSwapTransactionRequestSchema.parse(request);
   if ((body.traderSubaccountIndex ?? 0) !== 0) {
     throw new CollateralSwapPlanError("trader_mismatch");
-  }
-  if ((body.transactionVersion ?? 0) !== 0) {
-    throw new CollateralSwapPlanError("transaction_mismatch");
   }
   const plan = await post(http, SWAP_PATH, SwapPlanResponseSchema, body, {
     auth: "required",

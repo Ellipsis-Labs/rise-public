@@ -15,6 +15,7 @@ import {
 } from "./http/rateLimitRetry";
 import { V1CandlesClient } from "./api/candles/client";
 import { V1CollateralClient } from "./api/collateral/client";
+import type { SwapTransactionVersion } from "./api/collateral/swap";
 import { V1ExchangeClient } from "./api/exchange/client";
 import { V1FundingClient } from "./api/funding/client";
 import { V1InviteClient } from "./api/invite/client";
@@ -232,6 +233,11 @@ export interface PhoenixHttpClientConfig extends PhoenixApiUrlConfig {
   rateLimitCooldown?: RateLimitCooldownConfig | false;
   /** Optional flight routing defaults applied to supported order-building paths. */
   flight?: PhoenixFlightClientConfig;
+  /**
+   * Default Solana transaction version for `/v1/ix/swap` requests (`0` or `1`).
+   * Individual swap calls can override this via `transactionVersion`.
+   */
+  swapTransactionVersion?: SwapTransactionVersion;
 }
 
 /**
@@ -290,7 +296,12 @@ export class PhoenixHttpClient implements HttpTransport {
       ? new RiseAuthRuntime(this.apiUrl, this.timeout, config.authConfig ?? {})
       : undefined;
     this.candlesClient = new V1CandlesClient(this);
-    this.collateralClient = new V1CollateralClient(this);
+    this.collateralClient = new V1CollateralClient(
+      this,
+      config.swapTransactionVersion === undefined
+        ? undefined
+        : { swapTransactionVersion: config.swapTransactionVersion }
+    );
     this.exchangeClient = new V1ExchangeClient(this);
     this.fundingClient = new V1FundingClient(this);
     this.inviteClient = new V1InviteClient(this);

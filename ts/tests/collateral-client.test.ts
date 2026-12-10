@@ -8,7 +8,24 @@ import {
   CollateralAssetsResponseSchema,
   SpotAssetConfigSchema,
 } from "@/api/collateral/types";
+import { PhoenixHttpClient } from "@/client";
+import { PHOENIX_PROGRAM_ADDRESS } from "@/core/constants";
+import { encodeSwapNative } from "@/core/ixBuilders/NativeSol/codec";
+import { SwapDirection } from "@/core/ixBuilders/NativeSol/types";
 import type { HttpTransport, RequestOptions } from "@/http";
+import {
+  AccountRole,
+  address,
+  appendTransactionMessageInstructions,
+  blockhash,
+  compileTransaction,
+  createTransactionMessage,
+  getBase64EncodedWireTransaction,
+  pipe,
+  setTransactionMessageConfig,
+  setTransactionMessageFeePayer,
+  setTransactionMessageLifetimeUsingBlockhash,
+} from "@solana/kit";
 import swapResponse from "./mocks/swap-transaction.json";
 
 const transportWithResponse = (
@@ -648,5 +665,181 @@ describe("V1CollateralClient.buildSwapTransaction", () => {
     await expect(
       unavailable.buildSwapTransaction(request)
     ).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("applies configured swapTransactionVersion defaults and honors per-request overrides", async () => {
+    const requests: unknown[] = [];
+    const v1Response = {
+      ...swapResponse,
+      transactionVersion: 1 as const,
+      addressLookupTableAddresses: [],
+    };
+    const client = new V1CollateralClient(
+      {
+        fetch: async (method, endpoint, _options, body) => {
+          requests.push({ method, endpoint, body });
+          const version =
+            typeof body === "object" &&
+            body !== null &&
+            "transactionVersion" in body &&
+            body.transactionVersion === 1
+              ? v1Response
+              : swapResponse;
+          return Response.json(version);
+        },
+      },
+      { swapTransactionVersion: 1 }
+    );
+    const baseRequest = {
+      authority: "owner",
+      assetIn: "sol" as const,
+      assetOut: "quote" as const,
+      quantity: 0.5,
+    };
+
+    await expect(client.buildSwapTransaction(baseRequest)).resolves.toEqual(
+      v1Response
+    );
+    await expect(
+      client.buildSwapTransaction({ ...baseRequest, transactionVersion: 0 })
+    ).resolves.toEqual(swapResponse);
+
+    expect(requests).toEqual([
+      {
+        method: "POST",
+        endpoint: "/v1/ix/swap",
+        body: { ...baseRequest, transactionVersion: 1 },
+      },
+      {
+        method: "POST",
+        endpoint: "/v1/ix/swap",
+        body: { ...baseRequest, transactionVersion: 0 },
+      },
+    ]);
+
+    expect(
+      () =>
+        new V1CollateralClient(
+          { fetch: vi.fn<HttpTransport["fetch"]>() },
+          { swapTransactionVersion: 2 as unknown as 0 | 1 }
+        )
+    ).toThrow();
+  });
+
+  it("wires PhoenixHttpClient swapTransactionVersion through buildValidatedSwapTransaction", async () => {
+    const authority = "EVVvZBpweCPNBZnwt4cfkqz1TGhmd6i5zDksQBpdnSb9";
+    const feePayer = "5J8M7Jm4kHCA2n2K2f9w7StQdYic4hphJ4Qj7vVdrk6s";
+    const traderAccount = "7cS8uQYtUyNgMvyYyD83NVNtNQ9LZgNn69QJ1rFMQ6va";
+    const filler = "x4j5xiXbknzFWeMLywXVzt1WG6Nj1CG9tvefC8psmCL";
+    const amountAtoms = 500_000_000;
+    const minAmountOutAtoms = 100_000_000;
+    const swapData = encodeSwapNative(
+      SwapDirection.Sell,
+      BigInt(amountAtoms),
+      BigInt(minAmountOutAtoms),
+      []
+    );
+    const keys = Array.from({ length: 11 }, (_, index) => {
+      let pubkey = filler;
+      if (index === 8) pubkey = authority;
+      if (index === 10) pubkey = traderAccount;
+      return {
+        pubkey,
+        isSigner: index === 8,
+        isWritable: index === 8 || index === 10,
+      };
+    });
+    const v1Transaction = getBase64EncodedWireTransaction(
+      compileTransaction(
+        pipe(
+          createTransactionMessage({ version: 1 }),
+          (message) =>
+            setTransactionMessageFeePayer(address(feePayer), message),
+          (message) =>
+            setTransactionMessageLifetimeUsingBlockhash(
+              {
+                blockhash: blockhash("11111111111111111111111111111111"),
+                lastValidBlockHeight: 1n,
+              },
+              message
+            ),
+          (message) =>
+            setTransactionMessageConfig(
+              {
+                computeUnitLimit: 300_000,
+                loadedAccountsDataSizeLimit: 64 * 1024 * 1024,
+              },
+              message
+            ),
+          (message) =>
+            appendTransactionMessageInstructions(
+              [
+                {
+                  programAddress: address(PHOENIX_PROGRAM_ADDRESS),
+                  data: swapData,
+                  accounts: keys.map((key) => ({
+                    address: address(key.pubkey),
+                    role: key.isSigner
+                      ? AccountRole.WRITABLE_SIGNER
+                      : key.isWritable
+                        ? AccountRole.WRITABLE
+                        : AccountRole.READONLY,
+                  })),
+                },
+              ],
+              message
+            )
+        )
+      )
+    );
+
+    const postedBodies: unknown[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_url, init) => {
+        postedBodies.push(JSON.parse(String(init?.body)));
+        return Response.json({
+          transaction: v1Transaction,
+          transactionVersion: 1,
+          instructions: [
+            {
+              programId: PHOENIX_PROGRAM_ADDRESS,
+              data: Array.from(swapData),
+              keys,
+            },
+          ],
+          addressLookupTableAddresses: [],
+          amountInAtoms: amountAtoms,
+          swapNativeAmountInAtoms: amountAtoms,
+          minAmountOutAtoms,
+          computeUnitLimit: 300_000,
+          sponsorshipAttestation: "proof",
+          attestationExpiresAt: 1_800_000_000,
+          lastValidBlockHeight: 100_000,
+        });
+      });
+
+    try {
+      const httpClient = new PhoenixHttpClient({
+        apiUrl: "https://example.test",
+        swapTransactionVersion: 1,
+      });
+      const plan = await httpClient.collateral().buildValidatedSwapTransaction({
+        authority,
+        assetIn: "sol",
+        assetOut: "quote",
+        amountAtoms,
+        feePayer,
+        traderAccount,
+      });
+
+      expect(postedBodies).toEqual([
+        expect.objectContaining({ transactionVersion: 1 }),
+      ]);
+      expect(plan.transactionVersion).toBe(1);
+      expect(plan.transaction).toBe(v1Transaction);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

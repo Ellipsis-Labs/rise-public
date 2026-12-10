@@ -597,6 +597,8 @@ export {
 } from "../api/traders/twap";
 
 export {
+  type SwapTransactionVersion,
+  SwapTransactionVersionSchema,
   type SwapAsset,
   SwapAssetSchema,
   type BuildSwapTransactionRequest,

@@ -579,10 +579,15 @@ range; `quantity` can specify swap inputs in whole asset units instead of atoms.
 
 The swap builder returns an unsigned transaction, venue quote, instruction
 breakdown, and optional sponsorship attestation. It does not sign or submit.
-`positionAuthority` selects the delegated signer; `authority` still determines
-the trader PDA. Preserve the returned message when using its sponsorship
-attestation. A nonzero `traderSubaccountIndex` requires an API deployment that
-supports the selector; older deployments may ignore it and target cross margin.
+Pass `transactionVersion: 0 | 1` per request (or configure
+`swapTransactionVersion` on the TypeScript client /
+`with_swap_transaction_version(SwapTransactionVersion::V1)` on the Rust HTTP
+client) to select between v0 lookup-table transactions (default) and inline
+Solana v1 (SIMD-0385) transactions. `positionAuthority` selects the delegated
+signer; `authority` still determines the trader PDA. Preserve the returned
+message when using its sponsorship attestation. A nonzero
+`traderSubaccountIndex` requires an API deployment that supports the selector;
+older deployments may ignore it and target cross margin.
 
 ## Position history HTTP APIs
 

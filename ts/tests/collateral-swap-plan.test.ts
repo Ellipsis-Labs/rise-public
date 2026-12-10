@@ -27,9 +27,12 @@ import {
   compileTransaction,
   compressTransactionMessageUsingAddressLookupTables,
   createTransactionMessage,
+  getBase64Decoder,
   getBase64EncodedWireTransaction,
+  getBase64Encoder,
   getAddressEncoder,
   pipe,
+  setTransactionMessageConfig,
   setTransactionMessageFeePayer,
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
@@ -232,6 +235,47 @@ const compileSwapTransaction = (
     )
   );
 
+const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
+const V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 64 * 1024 * 1024;
+
+const compileV1SwapTransaction = (
+  instruction: ApiInstruction,
+  feePayer = FEE_PAYER,
+  additionalInstructions: Instruction[] = [],
+  trailingInstructions: Instruction[] = []
+): string =>
+  getBase64EncodedWireTransaction(
+    compileTransaction(
+      pipe(
+        createTransactionMessage({ version: 1 }),
+        (message) => setTransactionMessageFeePayer(address(feePayer), message),
+        (message) =>
+          setTransactionMessageLifetimeUsingBlockhash(
+            { blockhash: blockhash(BLOCKHASH), lastValidBlockHeight: 1n },
+            message
+          ),
+        (message) =>
+          setTransactionMessageConfig(
+            {
+              computeUnitLimit: 1_000_000,
+              loadedAccountsDataSizeLimit: V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+              priorityFeeLamports: 5_000n,
+            },
+            message
+          ),
+        (message) =>
+          appendTransactionMessageInstructions(
+            [
+              ...additionalInstructions,
+              toKitInstruction(instruction),
+              ...trailingInstructions,
+            ],
+            message
+          )
+      )
+    )
+  );
+
 const createSwapPlanPayload = ({
   amountInAtoms = AMOUNT_IN_LAMPORTS,
   instruction = createSwapInstruction(),
@@ -239,6 +283,8 @@ const createSwapPlanPayload = ({
   sponsorshipAttestation = ATTESTATION,
   swapNativeAmountInAtoms = AMOUNT_IN_LAMPORTS,
   transaction = compileSwapTransaction(instruction),
+  transactionVersion,
+  addressLookupTableAddresses = [LOOKUP_TABLE],
 }: {
   amountInAtoms?: number;
   instruction?: ApiInstruction;
@@ -247,8 +293,10 @@ const createSwapPlanPayload = ({
   sponsorshipAttestation?: string | null;
   swapNativeAmountInAtoms?: number;
   transaction?: string;
+  transactionVersion?: 0 | 1;
+  addressLookupTableAddresses?: string[];
 } = {}) => ({
-  addressLookupTableAddresses: [LOOKUP_TABLE],
+  addressLookupTableAddresses,
   amountInAtoms,
   attestationExpiresAt: 1_800_000_000,
   lastValidBlockHeight: 100_000,
@@ -258,6 +306,7 @@ const createSwapPlanPayload = ({
   ...(sponsorshipAttestation !== null && { sponsorshipAttestation }),
   swapNativeAmountInAtoms,
   transaction,
+  ...(transactionVersion !== undefined && { transactionVersion }),
 });
 
 const createClient = (fetch: HttpTransport["fetch"]): HttpTransport => ({
@@ -333,6 +382,7 @@ describe("parseCollateralSwapPlan", () => {
     payload: unknown,
     overrides: Partial<typeof expectations> & {
       positionAuthority?: string;
+      transactionVersion?: 0 | 1;
     } = {}
   ) => parseCollateralSwapPlan({ ...expectations, ...overrides, payload });
 
@@ -353,6 +403,7 @@ describe("parseCollateralSwapPlan", () => {
       signer: AUTHORITY,
       sponsorshipAttestation: ATTESTATION,
       transaction: payload.transaction,
+      transactionVersion: 0,
     });
   });
 
@@ -554,7 +605,7 @@ describe("parseCollateralSwapPlan", () => {
   });
 
   it.each([1, "legacy"] as const)(
-    "rejects a %s transaction even when it carries the validated swap",
+    "rejects a %s transaction when v0 is expected even when it carries the validated swap",
     (version) => {
       const transaction = getBase64EncodedWireTransaction(
         compileTransaction(
@@ -581,6 +632,174 @@ describe("parseCollateralSwapPlan", () => {
       );
     }
   );
+
+  describe("v1 transactions", () => {
+    it("accepts an attested v1 swap with sponsored wrapper instructions and rejects version mismatches", () => {
+      const instruction = createSwapInstruction();
+      const { setup, cleanup } = sponsoredWrapper();
+      const v1Tx = compileV1SwapTransaction(
+        instruction,
+        FEE_PAYER,
+        setup,
+        cleanup
+      );
+      const payload = createSwapPlanPayload({
+        instruction,
+        transaction: v1Tx,
+        transactionVersion: 1,
+        addressLookupTableAddresses: [],
+      });
+
+      expect(parse(payload, { transactionVersion: 1 })).toEqual({
+        minAmountOutAtoms: MIN_AMOUNT_OUT_ATOMS,
+        expectedAmountOutAtoms: undefined,
+        attestationExpiresAt: 1_800_000_000,
+        lifetime: {
+          blockhash: BLOCKHASH,
+          lastValidBlockHeight: 100_000n,
+        },
+        signer: AUTHORITY,
+        sponsorshipAttestation: ATTESTATION,
+        transaction: v1Tx,
+        transactionVersion: 1,
+      });
+
+      // A v1 request must reject a v0 transaction and contradictory response metadata.
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: compileSwapTransaction(instruction),
+            transactionVersion: 1,
+          }),
+          { transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: v1Tx,
+            transactionVersion: 0,
+            addressLookupTableAddresses: [],
+          }),
+          { transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+      // Default v0 expectation rejects response metadata claiming v1 even on v0 bytes.
+      expect(() =>
+        parse(createSwapPlanPayload({ instruction, transactionVersion: 1 }))
+      ).toThrow("transaction_mismatch");
+    });
+
+    it("rejects v1 transactions with compute-budget instructions, unknown config bits, tampered keys, or trailing bytes", () => {
+      const instruction = createSwapInstruction();
+      // v1 carries compute budget in message config, not ComputeBudget instructions.
+      const withComputeBudget = compileV1SwapTransaction(
+        instruction,
+        OTHER_AUTHORITY,
+        [programInstruction(COMPUTE_BUDGET_PROGRAM)]
+      );
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: withComputeBudget,
+            transactionVersion: 1,
+            addressLookupTableAddresses: [],
+          }),
+          { feePayer: OTHER_AUTHORITY, transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+
+      // Tampering a non-signer, non-trader account in an inline v1 swap must fail.
+      const tamperedInstruction = createSwapInstruction();
+      tamperedInstruction.keys[0].pubkey = OTHER_AUTHORITY;
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: compileV1SwapTransaction(tamperedInstruction),
+            transactionVersion: 1,
+            addressLookupTableAddresses: [],
+          }),
+          { transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+
+      // Unknown SIMD-0385 config mask bits (bit 5+) are invalid on-chain.
+      const validBytes = Uint8Array.from(
+        getBase64Encoder().encode(compileV1SwapTransaction(instruction))
+      );
+      const withUnknownMaskBit = new Uint8Array(validBytes);
+      // Layout: 1-byte version (0x81), 3-byte header, 4-byte configMask LE at offset 4.
+      withUnknownMaskBit[4] |= 0x20;
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: getBase64Decoder().decode(withUnknownMaskBit),
+            transactionVersion: 1,
+            addressLookupTableAddresses: [],
+          }),
+          { transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+
+      // Trailing bytes between the v1 message body and trailing signatures must be rejected.
+      const signatureBytes = 2 * 64;
+      const splitAt = validBytes.length - signatureBytes;
+      const withTrailingByte = new Uint8Array(validBytes.length + 1);
+      withTrailingByte.set(validBytes.subarray(0, splitAt), 0);
+      withTrailingByte[splitAt] = 0x42;
+      withTrailingByte.set(validBytes.subarray(splitAt), splitAt + 1);
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: getBase64Decoder().decode(withTrailingByte),
+            transactionVersion: 1,
+            addressLookupTableAddresses: [],
+          }),
+          { transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+    });
+
+    it("rejects unsafe wrapper instructions inside v1 transactions", () => {
+      const instruction = createSwapInstruction();
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: compileV1SwapTransaction(instruction, FEE_PAYER, [
+              programInstruction(MEMO_PROGRAM),
+            ]),
+            transactionVersion: 1,
+            addressLookupTableAddresses: [],
+          }),
+          { transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+
+      expect(() =>
+        parse(
+          createSwapPlanPayload({
+            instruction,
+            transaction: compileV1SwapTransaction(
+              instruction,
+              FEE_PAYER,
+              [systemTransfer(FEE_PAYER, AUTHORITY, RENT_ADVANCE_LAMPORTS)],
+              [systemTransfer(AUTHORITY, FEE_PAYER, RENT_ADVANCE_LAMPORTS + 1n)]
+            ),
+            transactionVersion: 1,
+            addressLookupTableAddresses: [],
+          }),
+          { transactionVersion: 1 }
+        )
+      ).toThrow("transaction_mismatch");
+    });
+  });
 
   it("rejects a transaction whose compiled swap targets another trader", () => {
     const compiledInstruction = createSwapInstruction({
@@ -828,13 +1047,13 @@ describe("fetchCollateralSwapPlan", () => {
     getAssociatedTokenAccountAddress(traderWallet, mintAddress(mint));
 
   it.each([
-    { field: "traderSubaccountIndex", reason: "trader_mismatch" },
-    { field: "transactionVersion", reason: "transaction_mismatch" },
+    { field: "traderSubaccountIndex", value: 1, reason: "trader_mismatch" },
+    { field: "transactionVersion", value: 2, reason: "transaction_mismatch" },
   ])(
     "rejects unsupported $field from JavaScript callers",
-    async ({ field, reason }) => {
+    async ({ field, value, reason }) => {
       const invalid = { ...request };
-      Reflect.set(invalid, field, 1);
+      Reflect.set(invalid, field, value);
       const fetch = vi.fn<HttpTransport["fetch"]>();
 
       await expect(
@@ -1169,5 +1388,60 @@ describe("fetchCollateralSwapPlan", () => {
       expect.objectContaining({ positionAuthority: OTHER_AUTHORITY })
     );
     expect(plan.signer).toBe(OTHER_AUTHORITY);
+  });
+
+  it("posts transactionVersion 1 and validates a v1 SOL-to-spot swap with custody ATA creation", async () => {
+    const custodyAta = await deriveCustodyAta(MINT);
+    const minAmountOutAtoms = 148_000;
+    const instruction = spotWithSolInstruction({
+      direction: SwapDirection.Buy,
+      minAmountOutAtoms,
+      traderWallet,
+      custodyAta,
+    });
+    const { setup, cleanup } = sponsoredWrapper();
+    const createAta = createCustodyAtaInstruction({
+      ata: address(custodyAta),
+      owner: traderWallet,
+      mint: address(MINT),
+    });
+    const payload = createSwapPlanPayload({
+      instruction,
+      minAmountOutAtoms,
+      transactionVersion: 1,
+      addressLookupTableAddresses: [],
+      transaction: compileV1SwapTransaction(
+        instruction,
+        FEE_PAYER,
+        [...setup, createAta],
+        cleanup
+      ),
+    });
+    const fetch = vi
+      .fn<HttpTransport["fetch"]>()
+      .mockResolvedValue(jsonResponse(payload));
+
+    const plan = await fetchCollateralSwapPlan(
+      {
+        ...request,
+        minimumQuoteOutputAtoms: 0n,
+        assetOut: { spot: MINT },
+        transactionVersion: 1,
+      },
+      createClient(fetch)
+    );
+
+    expect(fetch).toHaveBeenCalledWith(
+      "POST",
+      "/v1/ix/swap",
+      { auth: "required" },
+      expect.objectContaining({
+        assetIn: "sol",
+        assetOut: { spot: MINT },
+        transactionVersion: 1,
+      })
+    );
+    expect(plan.transaction).toBe(payload.transaction);
+    expect(plan.transactionVersion).toBe(1);
   });
 });
