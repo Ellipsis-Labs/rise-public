@@ -78,9 +78,13 @@ The unreleased duplicate `traderViews` field was removed; consume each
 ### Validated collateral swaps
 
 `client.api.collateral().buildValidatedSwapTransaction(request)` builds an
-exact-input, sponsored cross-margin swap using a v0 transaction. Supply
-`assetIn` and `assetOut` as `"sol"`, `"quote"` (USDC), or `{ spot: mint }`, plus
-`amountAtoms`, `authority`, `traderAccount`, and the sponsor's `feePayer`.
+exact-input, sponsored cross-margin swap using a v0 (default) or v1 (SIMD-0385)
+Solana transaction. Supply `assetIn` and `assetOut` as `"sol"`, `"quote"`
+(USDC), or `{ spot: mint }`, plus `amountAtoms`, `authority`, `traderAccount`,
+and the sponsor's `feePayer`. Pass `transactionVersion: 0 | 1` per request or
+configure `swapTransactionVersion` on `createPhoenixClient`,
+`PhoenixHttpClient`, or `V1CollateralClient` to set the default for both
+`buildSwapTransaction` and `buildValidatedSwapTransaction`.
 An optional `minimumQuoteOutputAtoms` protects a required USDC output, such as
 repaying a quote balance. `phoenixProgramAddress` selects a non-default program.
 The existing `buildSwapTransaction` method remains the raw API response surface.

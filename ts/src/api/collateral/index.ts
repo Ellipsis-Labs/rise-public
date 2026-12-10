@@ -1,5 +1,6 @@
 export {
   V1CollateralClient,
+  type V1CollateralClientConfig,
   type CollateralHistoryPacingOptions,
   type CollateralHistoryV2PaginationOptions,
 } from "./client";

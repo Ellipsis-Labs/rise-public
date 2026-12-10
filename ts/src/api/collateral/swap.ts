@@ -4,6 +4,12 @@ import {
   ApiInstructionResponseSchema,
 } from "@/api/orders/types";
 
+/** Wire transaction version accepted by `/v1/ix/swap`. */
+export type SwapTransactionVersion = 0 | 1;
+
+export const SwapTransactionVersionSchema: z.ZodType<SwapTransactionVersion> =
+  z.union([z.literal(0), z.literal(1)]);
+
 /** SOL, quote collateral, or SPL collateral identified by its mint. */
 export type SwapAsset = "sol" | "quote" | { spot: string };
 
@@ -36,7 +42,7 @@ export interface BuildSwapTransactionRequest {
   collateralAmountAtoms?: number;
   computeUnitPriceMicroLamports?: number;
   /** 0 uses lookup tables; 1 uses an inline v1 message. Defaults to 0. */
-  transactionVersion?: 0 | 1;
+  transactionVersion?: SwapTransactionVersion;
 }
 
 export const BuildSwapTransactionRequestSchema: z.ZodType<BuildSwapTransactionRequest> =
@@ -55,7 +61,7 @@ export const BuildSwapTransactionRequestSchema: z.ZodType<BuildSwapTransactionRe
       venue: z.string().optional(),
       collateralAmountAtoms: unsignedInteger.positive().optional(),
       computeUnitPriceMicroLamports: unsignedInteger.optional(),
-      transactionVersion: z.union([z.literal(0), z.literal(1)]).optional(),
+      transactionVersion: SwapTransactionVersionSchema.optional(),
     })
     .refine(
       (request) =>
@@ -68,7 +74,7 @@ export const BuildSwapTransactionRequestSchema: z.ZodType<BuildSwapTransactionRe
 export interface BuildSwapTransactionResponse {
   /** Base64 wire bytes. Sign verbatim to preserve the sponsorship proof. */
   transaction: string;
-  transactionVersion: 0 | 1;
+  transactionVersion: SwapTransactionVersion;
   instructions: ApiInstructionResponse[];
   addressLookupTableAddresses: string[];
   venue: string;
@@ -88,7 +94,7 @@ export interface BuildSwapTransactionResponse {
 export const BuildSwapTransactionResponseSchema: z.ZodType<BuildSwapTransactionResponse> =
   z.object({
     transaction: z.string(),
-    transactionVersion: z.union([z.literal(0), z.literal(1)]),
+    transactionVersion: SwapTransactionVersionSchema,
     instructions: z.array(ApiInstructionResponseSchema),
     addressLookupTableAddresses: z.array(z.string()),
     venue: z.string(),

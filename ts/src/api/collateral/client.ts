@@ -8,8 +8,10 @@ import {
 import {
   BuildSwapTransactionRequestSchema,
   BuildSwapTransactionResponseSchema,
+  SwapTransactionVersionSchema,
   type BuildSwapTransactionRequest,
   type BuildSwapTransactionResponse,
+  type SwapTransactionVersion,
 } from "./swap";
 import type { HttpTransport } from "@/http/transport";
 import { get, post } from "@/http/transport";
@@ -219,18 +221,54 @@ const paginateCollateralHistoryV2 = async (
   return events;
 };
 
+/** Configuration options for `V1CollateralClient`. */
+export interface V1CollateralClientConfig {
+  /**
+   * Default Solana transaction version for `/v1/ix/swap` requests when
+   * `request.transactionVersion` is omitted (`0` or `1`). When omitted,
+   * requests omit `transactionVersion` and the API defaults to `0`.
+   */
+  swapTransactionVersion?: SwapTransactionVersion;
+}
+
 export class V1CollateralClient {
-  constructor(private readonly http: HttpTransport) {}
+  private readonly swapTransactionVersion?: SwapTransactionVersion;
+
+  constructor(
+    private readonly http: HttpTransport,
+    config: V1CollateralClientConfig = {}
+  ) {
+    this.swapTransactionVersion =
+      config.swapTransactionVersion === undefined
+        ? undefined
+        : SwapTransactionVersionSchema.parse(config.swapTransactionVersion);
+  }
+
+  private withDefaultSwapTransactionVersion<
+    T extends { transactionVersion?: SwapTransactionVersion },
+  >(request: T): T {
+    if (
+      request.transactionVersion !== undefined ||
+      this.swapTransactionVersion === undefined
+    ) {
+      return request;
+    }
+    return {
+      ...request,
+      transactionVersion: this.swapTransactionVersion,
+    };
+  }
 
   /** Builds an unsigned transaction; the caller signs and submits it. */
   async buildSwapTransaction(
     request: BuildSwapTransactionRequest
   ): Promise<BuildSwapTransactionResponse> {
+    const resolved = this.withDefaultSwapTransactionVersion(request);
     return post(
       this.http,
       "/v1/ix/swap",
       BuildSwapTransactionResponseSchema,
-      BuildSwapTransactionRequestSchema.parse(request)
+      BuildSwapTransactionRequestSchema.parse(resolved)
     );
   }
 
@@ -243,7 +281,10 @@ export class V1CollateralClient {
   async buildValidatedSwapTransaction(
     request: CollateralSwapPlanRequest
   ): Promise<CollateralSwapPlan> {
-    return fetchCollateralSwapPlan(request, this.http);
+    return fetchCollateralSwapPlan(
+      this.withDefaultSwapTransactionVersion(request),
+      this.http
+    );
   }
 
   async getAssets(): Promise<CollateralAssetsResponse> {
