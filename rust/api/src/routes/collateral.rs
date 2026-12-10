@@ -74,10 +74,22 @@ impl CollateralClient<'_> {
     }
 
     /// Builds an unsigned swap transaction. The caller signs and submits it.
+    ///
+    /// When `request.transaction_version` is `None` and the client has a
+    /// configured default via
+    /// [`crate::PhoenixHttpClientBuilder::with_swap_transaction_version`], that
+    /// version is sent on the outgoing request.
     pub async fn build_swap_transaction(
         &self,
         request: &BuildSwapTransactionRequest,
     ) -> Result<BuildSwapTransactionResponse, PhoenixHttpError> {
+        if request.transaction_version.is_none()
+            && let Some(version) = self.http.swap_transaction_version
+        {
+            let mut resolved = request.clone();
+            resolved.transaction_version = Some(version.as_u8());
+            return self.http.post_json("/v1/ix/swap", &resolved).await;
+        }
         self.http.post_json("/v1/ix/swap", request).await
     }
 
