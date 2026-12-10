@@ -81,6 +81,7 @@ export interface TraderSnapshotMessage {
   authority: string;
   traderPdaIndex: number;
   slot: number | bigint;
+  slotIndex?: number;
   messageType: "snapshot";
   version?: number;
   capabilities?: TraderStateCapabilities;
@@ -93,6 +94,7 @@ export interface TraderStateUpdate {
   authority: string;
   traderPdaIndex: number;
   slot: bigint;
+  slotIndex?: number;
   messageType: "snapshot" | "delta";
   version?: number;
   capabilities?: TraderStateCapabilities;
@@ -106,6 +108,7 @@ const TraderStateUpdateObjectSchema: z.ZodType<TraderStateUpdate> = z.object({
   authority: z.string(),
   traderPdaIndex: z.number(),
   slot: numericBigint("slot"),
+  slotIndex: z.uint32().optional(),
   messageType: z.enum(["snapshot", "delta"]),
   version: z.number().optional(),
   capabilities: TraderStateCapabilitiesSchema.optional(),
@@ -120,6 +123,7 @@ export const TraderStateServerMessageToUpdateSchema: z.ZodType<TraderStateUpdate
     authority: message.authority,
     traderPdaIndex: message.traderPdaIndex,
     slot: message.slot,
+    slotIndex: message.slotIndex,
     messageType: message.messageType,
     version: message.version,
     capabilities: message.capabilities,

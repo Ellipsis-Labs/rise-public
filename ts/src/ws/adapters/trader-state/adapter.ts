@@ -58,6 +58,7 @@ export const createTraderStateAdapter = (
           authority: m.authority,
           traderPdaIndex: m.traderPdaIndex,
           slot: m.slot,
+          slotIndex: m.slotIndex,
           messageType: m.messageType,
           version: m.version,
           capabilities: m.capabilities,

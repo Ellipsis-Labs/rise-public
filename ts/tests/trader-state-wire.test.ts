@@ -288,6 +288,7 @@ describe("trader-state wire", () => {
       authority: "auth",
       traderPdaIndex: 0,
       slot: 126n,
+      slotIndex: 7,
       messageType: "snapshot",
       version: 1,
       capabilities,
@@ -308,6 +309,7 @@ describe("trader-state wire", () => {
     });
 
     expect(parsed.slot).toBe(126n);
+    expect(parsed.slotIndex).toBe(7);
     expect(
       parsed.subaccounts[0]?.positions[0]?.takeProfitTriggers
     ).toHaveLength(1);
@@ -319,6 +321,7 @@ describe("trader-state wire", () => {
       authority: "auth",
       traderPdaIndex: 0,
       slot: "127",
+      slotIndex: 7,
       messageType: "delta",
       deltas: [
         {
@@ -336,6 +339,7 @@ describe("trader-state wire", () => {
     });
 
     expect(parsed.slot).toBe(127n);
+    expect(parsed.slotIndex).toBe(7);
     expect(parsed.deltas).toHaveLength(1);
     expect(parsed.subaccounts).toEqual([]);
   });
