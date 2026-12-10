@@ -216,6 +216,8 @@ pub struct UserLiquidationHistoryPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub haircut_rate_bps: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub haircut: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub liquidatee_collateral_change: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liquidator_collateral_change: Option<String>,
