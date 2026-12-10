@@ -391,6 +391,7 @@ export interface TraderStateServerMessage {
   authority: string;
   traderPdaIndex: number;
   slot: bigint;
+  slotIndex?: number;
   messageType: "snapshot" | "delta";
   version?: number;
   capabilities?: TraderStateCapabilities;
@@ -729,6 +730,7 @@ const TraderStateServerMessageObject = z.object({
   authority: z.string(),
   traderPdaIndex: z.number(),
   slot: numericBigint("slot"),
+  slotIndex: z.uint32().optional(),
   messageType: z.enum(["snapshot", "delta"]),
   version: z.number().optional(),
   capabilities: TraderStateCapabilitiesSchema.optional(),

@@ -3,6 +3,21 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.15.1 - 2026-12-10
+
+Source Phoenix commit: `fc8e4b8da017b7cc0cdbe8f169f1c08ca1f8819c`
+
+### Summary
+- Trader-state updates now include an optional `slotIndex` (uint32) alongside `slot`. It is exposed on snapshot and delta messages in the HTTP-derived `TraderStateServerMessage`, the WebSocket wire types (`TraderSnapshotMessage`, `TraderStateUpdate`), and the trader-state manager and adapter.
+- Version bumped to `0.15.1`.
+
+### Breaking Changes
+- None identified in the synced diff.
+
+### Consumer Notes
+- `slotIndex` is optional. Existing code compiles and runs unchanged, and consumers that don't read it need no changes.
+- When the server sends `slotIndex`, it is validated as a uint32 and passed through unchanged. Use it together with `slot` if you need finer-grained ordering of updates within a slot.
+
 ## v0.15.0 - 2026-12-08
 
 Source Phoenix commit: `5567adc8a394546d7ceec1fc95ccf807565d7139`
