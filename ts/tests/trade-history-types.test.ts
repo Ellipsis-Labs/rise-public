@@ -166,4 +166,35 @@ describe("trade history types", () => {
     expect(parsed.kind).toBe("market_order");
     expect(parsed.size).toBe("1");
   });
+
+  it("parses the backstop haircut and tolerates servers that omit it", () => {
+    const backstop = {
+      kind: "backstop",
+      type: "backstop",
+      ixName: "LiquidationTransfer",
+      role: "liquidatee",
+      slot: "10",
+      slotIndex: 2,
+      eventIndex: 1,
+      timestamp: "1700000000",
+      symbol: "SOL-PERP",
+      market: "SOL-PERP",
+      liquidatee: "liquidatee",
+      liquidator: "liquidator",
+      size: "1",
+      quoteSize: "150",
+      haircutRateBps: 100,
+      liquidateeCollateralChange: "-20",
+      liquidatorCollateralChange: "0",
+    };
+
+    const parsed = UserLiquidationHistoryPointSchema.parse({
+      ...backstop,
+      haircut: "1.5",
+    });
+    const legacy = UserLiquidationHistoryPointSchema.parse(backstop);
+
+    expect(parsed.kind === "backstop" && parsed.haircut).toBe("1.5");
+    expect(legacy.kind === "backstop" && legacy.haircut).toBeNull();
+  });
 });

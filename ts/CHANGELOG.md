@@ -3,6 +3,24 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.15.2 - 2026-12-10
+
+Source Phoenix commit: `8bbb83cec51c12007df989faf7b3fcb4497b56a1`
+
+### Summary
+
+- Backstop liquidation history points now include an optional `haircut` field: the amount, in quote units, that the liquidatee paid the liquidator.
+- The program metadata registry now includes the `LiquidationPartialTransferNotAllowed` error (code `28943`). It means that only the backstop authority may transfer part of a position in a market.
+
+### Breaking Changes
+
+- None identified in the synced diff.
+
+### Consumer Notes
+
+- `UserBackstopLiquidationHistoryPoint.haircut` is typed `string | null` and is optional. The parser sets it to `null` when an older server omits it, so check for `null` before using the value.
+- Code that matches on program error codes can now resolve `28943` to a named error with a message.
+
 ## v0.15.1 - 2026-12-10
 
 Source Phoenix commit: `fc8e4b8da017b7cc0cdbe8f169f1c08ca1f8819c`
