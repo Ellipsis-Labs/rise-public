@@ -1,6 +1,7 @@
 import type { HttpTransport } from "@/http/transport";
 import { get } from "@/http/transport";
-import type { ParamValue } from "@/http/transport";
+import type { ParamValue, RequestSignalOptions } from "@/http/transport";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import type {
   FillsResponse,
   MarketFillsResponse,
@@ -85,49 +86,59 @@ export class V1TradesClient {
 
   async getUserLiquidationHistory(
     userPubkey: string,
-    request?: UserLiquidationHistoryRequest
+    request?: UserLiquidationHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<UserLiquidationHistoryResponse> {
     return get(
       this.http,
       `/v1/users/${encodeURIComponent(userPubkey)}/liquidation-history`,
       UserLiquidationHistoryResponseSchema,
-      { params: buildUserLiquidationHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildUserLiquidationHistoryQuery(request) },
+        options
+      )
     );
   }
 
   async getTraderTradesHistory(
     authority: string,
-    request?: TradeHistoryRequest
+    request?: TradeHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<FillsResponse> {
     return get(
       this.http,
       `/v1/trader/${encodeURIComponent(authority)}/trades-history`,
       FillsResponseSchema,
-      { params: buildTradeHistoryQuery(request) }
+      withRequestSignal({ params: buildTradeHistoryQuery(request) }, options)
     );
   }
 
   async getTraderTradeHistoryV2(
     traderPubkey: string,
-    request?: TradeHistoryRequest
+    request?: TradeHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<TradeHistoryV2Response> {
     return get(
       this.http,
       `/v1/traders/${encodeURIComponent(traderPubkey)}/trades_v2`,
       TradeHistoryV2ResponseSchema,
-      { params: buildTradeHistoryV2Query(request) }
+      withRequestSignal({ params: buildTradeHistoryV2Query(request) }, options)
     );
   }
 
   async getMarketFills(
     symbol: string,
-    request?: MarketTradeHistoryRequest
+    request?: MarketTradeHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<MarketFillsResponse> {
     return get(
       this.http,
       `/v1/trades/${encodeURIComponent(symbol)}/fills`,
       MarketFillsResponseSchema,
-      { params: buildMarketTradeHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildMarketTradeHistoryQuery(request) },
+        options
+      )
     );
   }
 }

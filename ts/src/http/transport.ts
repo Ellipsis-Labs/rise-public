@@ -25,6 +25,9 @@ export interface RequestOptions {
   routeId?: string;
 }
 
+/** Per-call options accepted by the typed route client methods. */
+export type RequestSignalOptions = Pick<RequestOptions, "signal">;
+
 // ---------------------------------------------------------------------------
 // Transport interface
 // ---------------------------------------------------------------------------

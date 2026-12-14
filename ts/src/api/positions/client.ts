@@ -1,6 +1,7 @@
-import type { HttpTransport } from "@/http/transport";
+import type { HttpTransport, RequestSignalOptions } from "@/http/transport";
 import { get } from "@/http/transport";
 import { compactParams } from "@/api/utils/query";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import type {
   PositionEventsResponse,
   PositionListRequest,
@@ -35,23 +36,27 @@ export class V1PositionsClient {
    */
   async getUserPositions(
     userPubkey: string,
-    request: PositionListRequest
+    request: PositionListRequest,
+    options?: RequestSignalOptions
   ): Promise<PositionListResponse> {
     const { at, ...rest } = request;
     return get(
       this.http,
       `/v1/users/${encodeURIComponent(userPubkey)}/positions`,
       PositionListResponseSchema,
-      {
-        params: compactParams({
-          ...rest,
-          at: at
-            ? `${at.trade.slot}-${at.trade.slotIndex}-${at.trade.eventIndex}`
-            : undefined,
-          atSubaccountIndex: at?.subaccountIndex,
-          atMarketSymbol: at?.marketSymbol,
-        }),
-      }
+      withRequestSignal(
+        {
+          params: compactParams({
+            ...rest,
+            at: at
+              ? `${at.trade.slot}-${at.trade.slotIndex}-${at.trade.eventIndex}`
+              : undefined,
+            atSubaccountIndex: at?.subaccountIndex,
+            atMarketSymbol: at?.marketSymbol,
+          }),
+        },
+        options
+      )
     );
   }
 
@@ -59,22 +64,27 @@ export class V1PositionsClient {
   async getUserPosition(
     userPubkey: string,
     positionId: string,
-    traderPdaIndex: number
+    traderPdaIndex: number,
+    options?: RequestSignalOptions
   ): Promise<PositionSummary> {
     return get(
       this.http,
       userPositionPath(userPubkey, positionId),
       PositionSummarySchema,
-      { params: { traderPdaIndex } }
+      withRequestSignal({ params: { traderPdaIndex } }, options)
     );
   }
 
   /** One position by id alone, whichever user's trader holds it. */
-  async getPosition(positionId: string): Promise<PositionSummary> {
+  async getPosition(
+    positionId: string,
+    options?: RequestSignalOptions
+  ): Promise<PositionSummary> {
     return get(
       this.http,
       `/v1/positions/${encodeURIComponent(positionId)}`,
-      PositionSummarySchema
+      PositionSummarySchema,
+      withRequestSignal(undefined, options)
     );
   }
 
@@ -82,13 +92,14 @@ export class V1PositionsClient {
   async getUserPositionEvents(
     userPubkey: string,
     positionId: string,
-    request: PositionPageRequest
+    request: PositionPageRequest,
+    options?: RequestSignalOptions
   ): Promise<PositionEventsResponse> {
     return get(
       this.http,
       userPositionPath(userPubkey, positionId, "/events"),
       PositionEventsResponseSchema,
-      { params: compactParams(request) }
+      withRequestSignal({ params: compactParams(request) }, options)
     );
   }
 
@@ -96,13 +107,14 @@ export class V1PositionsClient {
   async getUserPositionTrades(
     userPubkey: string,
     positionId: string,
-    request: PositionPageRequest
+    request: PositionPageRequest,
+    options?: RequestSignalOptions
   ): Promise<PositionTradesResponse> {
     return get(
       this.http,
       userPositionPath(userPubkey, positionId, "/trades"),
       PositionTradesResponseSchema,
-      { params: compactParams(request) }
+      withRequestSignal({ params: compactParams(request) }, options)
     );
   }
 
@@ -110,13 +122,14 @@ export class V1PositionsClient {
   async getUserPositionSeries(
     userPubkey: string,
     positionId: string,
-    request: PositionSeriesRequest
+    request: PositionSeriesRequest,
+    options?: RequestSignalOptions
   ): Promise<PositionSeries> {
     return get(
       this.http,
       userPositionPath(userPubkey, positionId, "/series"),
       PositionSeriesSchema,
-      { params: compactParams(request) }
+      withRequestSignal({ params: compactParams(request) }, options)
     );
   }
 }

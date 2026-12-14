@@ -264,7 +264,11 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
         "MarketInvalidPositionDirection",
         "Position direction does not match the settlement",
       ],
-      [8453, "MarketNoPositionToSettle", "No position to settle"],
+      [
+        8453,
+        "MarketInvalidSettleAmount",
+        "Settle amount is zero or exceeds the long or short position",
+      ],
       [
         8454,
         "MarketFinalizedMarkPriceNotSet",

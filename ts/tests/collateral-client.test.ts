@@ -477,7 +477,8 @@ describe("V1CollateralClient collateral history pacing", () => {
     const controller = new AbortController();
     const addSpy = vi.spyOn(controller.signal, "addEventListener");
     const removeSpy = vi.spyOn(controller.signal, "removeEventListener");
-    // Completed waits must not leave abort listeners on a long-lived signal.
+    // Completed page reads and waits must not leave abort listeners on a
+    // long-lived signal.
     await new V1CollateralClient(
       pagedTransport(3).http
     ).getAllUserCollateralHistoryV2("user", {
@@ -485,8 +486,8 @@ describe("V1CollateralClient collateral history pacing", () => {
       pageJitterMs: 0,
       signal: controller.signal,
     });
-    expect(addSpy).toHaveBeenCalledTimes(2);
-    expect(removeSpy).toHaveBeenCalledTimes(2);
+    expect(addSpy).toHaveBeenCalled();
+    expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length);
     addSpy.mockClear();
 
     const { http, cursors } = pagedTransport(3);
@@ -495,7 +496,8 @@ describe("V1CollateralClient collateral history pacing", () => {
       "authority",
       { pageDelayMs: 60_000, pageJitterMs: 0, signal: controller.signal }
     );
-    await vi.waitFor(() => expect(addSpy).toHaveBeenCalledTimes(1));
+    // One listener for the first page's body read, then one for the wait.
+    await vi.waitFor(() => expect(addSpy).toHaveBeenCalledTimes(2));
     controller.abort(reason);
 
     await expect(scan).rejects.toBe(reason);

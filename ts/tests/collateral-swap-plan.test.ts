@@ -3,6 +3,7 @@ import {
   isCollateralSwapPlanUnavailable,
   parseCollateralSwapPlan,
 } from "@/api/collateral/swapPlan";
+import { V1CollateralClient } from "@/api/collateral/client";
 import type { ApiInstructionResponse as ApiInstruction } from "@/api/orders/types";
 import { getMintAddressDecoder, getTraderAddressDecoder } from "@/primitives";
 import {
@@ -18,6 +19,7 @@ import {
   SwapDirection,
   SYSTEM_PROGRAM_ADDRESS,
   type HttpTransport,
+  type RequestSignalOptions,
 } from "@/index";
 import {
   AccountRole,
@@ -1087,6 +1089,55 @@ describe("fetchCollateralSwapPlan", () => {
     );
     expect(plan.transaction).toBe(payload.transaction);
     expect(plan.sponsorshipAttestation).toBe(ATTESTATION);
+  });
+
+  it("sends the caller's signal with required auth from the collateral client", async () => {
+    const fetch = vi
+      .fn<HttpTransport["fetch"]>()
+      .mockResolvedValue(jsonResponse(createSwapPlanPayload()));
+    const { signal } = new AbortController();
+
+    await new V1CollateralClient(
+      createClient(fetch)
+    ).buildValidatedSwapTransaction(request, { signal });
+
+    expect(fetch).toHaveBeenCalledWith(
+      "POST",
+      "/v1/ix/swap",
+      { auth: "required", signal },
+      expect.objectContaining({ assetIn: "sol", assetOut: "quote" })
+    );
+  });
+
+  it("keeps two-argument Parameters tuples and attested narrowing for spread calls", async () => {
+    const fetch = vi
+      .fn<HttpTransport["fetch"]>()
+      .mockResolvedValue(jsonResponse(createSwapPlanPayload()));
+    const http = createClient(fetch);
+    const { signal } = new AbortController();
+
+    // TypeScript reads Parameters<> from the last overload, so a required
+    // third parameter there breaks callers that forward these tuples.
+    const forwarded: Parameters<typeof fetchCollateralSwapPlan>[] = [
+      [request, http],
+      [request, http, undefined],
+      [request, http, { signal }],
+    ];
+    const clientArgs: Parameters<
+      V1CollateralClient["buildValidatedSwapTransaction"]
+    > = [request];
+    expect(forwarded).toHaveLength(3);
+    expect(clientArgs).toHaveLength(1);
+
+    const attestedRequest = { ...request, requireAttestation: true as const };
+    const attestedArgs: [
+      typeof attestedRequest,
+      HttpTransport,
+      RequestSignalOptions?,
+    ] = [attestedRequest, http];
+    const attested = await fetchCollateralSwapPlan(...attestedArgs);
+    expectTypeOf(attested.sponsorshipAttestation).toEqualTypeOf<string>();
+    expect(attested.sponsorshipAttestation).toBe(ATTESTATION);
   });
 
   it("validates an inline v0 SPL sale without lookup tables and still rejects tampered bytes", async () => {

@@ -1,6 +1,7 @@
 import type { HttpTransport } from "@/http/transport";
 import { get, post } from "@/http/transport";
-import type { ParamValue } from "@/http/transport";
+import type { ParamValue, RequestSignalOptions } from "@/http/transport";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import type { InstructionsWithAccountsAndData } from "@/primitives/_utilityTypes";
 import { AccountRole, address } from "@solana/kit";
 import type { Authority, TraderAddress } from "@/primitives";
@@ -169,49 +170,63 @@ export class V1OrdersClient {
 
   async getTraderOrderHistory(
     authority: string,
-    request?: OrderHistoryRequest
+    request?: OrderHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<OrderHistoryResponse> {
     return get(
       this.http,
       `/v1/trader/${encodeURIComponent(authority)}/order-history`,
       OrderHistoryResponseSchema,
-      { params: buildOrderHistoryQuery(request) }
+      withRequestSignal({ params: buildOrderHistoryQuery(request) }, options)
     );
   }
 
   getTraderOrderHistoryV2(
     traderPubkey: string,
-    request: OrderHistoryV2Request<true> & { organizeTwapOrders: true }
+    request: OrderHistoryV2Request<true> & { organizeTwapOrders: true },
+    options?: RequestSignalOptions
   ): Promise<OrganizedOrderHistoryV2Response>;
   getTraderOrderHistoryV2(
     traderPubkey: string,
-    request?: OrderHistoryV2Request
+    request?: OrderHistoryV2Request,
+    options?: RequestSignalOptions
   ): Promise<OrderHistoryV2Response>;
   getTraderOrderHistoryV2(
     traderPubkey: string,
-    request?: OrderHistoryV2Request<boolean>
+    request?: OrderHistoryV2Request<boolean>,
+    options?: RequestSignalOptions
   ): Promise<OrderHistoryV2Response | OrganizedOrderHistoryV2Response>;
   async getTraderOrderHistoryV2(
     traderPubkey: string,
-    request?: OrderHistoryV2Request<boolean>
+    request?: OrderHistoryV2Request<boolean>,
+    options?: RequestSignalOptions
   ): Promise<OrderHistoryV2Response | OrganizedOrderHistoryV2Response> {
     const endpoint = `/v1/traders/${encodeURIComponent(traderPubkey)}/orders_v2`;
-    const options = { params: buildOrderHistoryV2Query(request) };
+    const requestOptions = withRequestSignal(
+      { params: buildOrderHistoryV2Query(request) },
+      options
+    );
     if (request?.organizeTwapOrders === true) {
       return get(
         this.http,
         endpoint,
         OrganizedOrderHistoryV2ResponseSchema,
-        options
+        requestOptions
       );
     }
-    return get(this.http, endpoint, OrderHistoryV2ResponseSchema, options);
+    return get(
+      this.http,
+      endpoint,
+      OrderHistoryV2ResponseSchema,
+      requestOptions
+    );
   }
 
   /** One page of a TWAP's child orders, in execution order, by the `parentOrderId` of its organized history entry. */
   async getTwapChildOrders(
     parentOrderId: string,
-    request: TwapChildOrdersRequest
+    request: TwapChildOrdersRequest,
+    options?: RequestSignalOptions
   ): Promise<TwapChildOrdersResponse> {
     const params: Record<string, ParamValue> = { limit: request.limit };
     if (request.cursor) params.cursor = request.cursor;
@@ -219,26 +234,29 @@ export class V1OrdersClient {
       this.http,
       `/v1/twap-orders/${encodeURIComponent(parentOrderId)}/children`,
       TwapChildOrdersResponseSchema,
-      { params }
+      withRequestSignal({ params }, options)
     );
   }
 
   async cancelConditionalOrder(
-    request: CancelConditionalOrderRequest
+    request: CancelConditionalOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     return (
       await post(
         this.http,
         "/v1/ix/cancel-conditional-order",
         ApiInstructionResponseSchema.array(),
-        CancelConditionalOrderRequestSchema.parse(request)
+        CancelConditionalOrderRequestSchema.parse(request),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   /** @deprecated Legacy stop-loss endpoint. Use {@link placePositionConditionalOrder}. */
   async placeStopLossOrder(
-    request: PlaceStopLossOrderRequest
+    request: PlaceStopLossOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -249,27 +267,31 @@ export class V1OrdersClient {
         this.http,
         "/v1/ix/place-stop-loss-order",
         ApiInstructionResponseSchema.array(),
-        PlaceStopLossOrderRequestSchema.parse(routedRequest)
+        PlaceStopLossOrderRequestSchema.parse(routedRequest),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   /** @deprecated Legacy stop-loss endpoint. Use {@link cancelConditionalOrder}. */
   async cancelStopLossOrder(
-    request: CancelStopLossOrderRequest
+    request: CancelStopLossOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     return (
       await post(
         this.http,
         "/v1/ix/cancel-stop-loss-order",
         ApiInstructionResponseSchema.array(),
-        CancelStopLossOrderRequestSchema.parse(request)
+        CancelStopLossOrderRequestSchema.parse(request),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   async placeAttachedConditionalOrder(
-    request: PlaceAttachedConditionalOrderRequest
+    request: PlaceAttachedConditionalOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -280,13 +302,15 @@ export class V1OrdersClient {
         this.http,
         "/v1/ix/place-attached-conditional-order",
         ApiInstructionResponseSchema.array(),
-        PlaceAttachedConditionalOrderRequestSchema.parse(routedRequest)
+        PlaceAttachedConditionalOrderRequestSchema.parse(routedRequest),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   async placePositionConditionalOrder(
-    request: PlacePositionConditionalOrderRequest
+    request: PlacePositionConditionalOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -297,13 +321,15 @@ export class V1OrdersClient {
         this.http,
         "/v1/ix/place-position-conditional-order",
         ApiInstructionResponseSchema.array(),
-        PlacePositionConditionalOrderRequestSchema.parse(routedRequest)
+        PlacePositionConditionalOrderRequestSchema.parse(routedRequest),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   async placeIsolatedLimitOrder(
-    request: PlaceIsolatedLimitOrderRequest
+    request: PlaceIsolatedLimitOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -314,13 +340,15 @@ export class V1OrdersClient {
         this.http,
         "/v1/ix/place-isolated-limit-order",
         ApiInstructionResponseSchema.array(),
-        PlaceIsolatedLimitOrderRequestSchema.parse(routedRequest)
+        PlaceIsolatedLimitOrderRequestSchema.parse(routedRequest),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   async placeIsolatedLimitOrderWithConditionals(
-    request: PlaceIsolatedLimitOrderWithConditionalsRequest
+    request: PlaceIsolatedLimitOrderWithConditionalsRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -333,13 +361,15 @@ export class V1OrdersClient {
         ApiInstructionResponseSchema.array(),
         PlaceIsolatedLimitOrderWithConditionalsRequestSchema.parse(
           routedRequest
-        )
+        ),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   async placeIsolatedLimitOrderEnhanced(
-    request: PlaceIsolatedLimitOrderRequest
+    request: PlaceIsolatedLimitOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<PlaceIsolatedOrderEnhancedInstructionsResponse> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -349,7 +379,8 @@ export class V1OrdersClient {
       this.http,
       "/v1/ix/place-isolated-limit-order-enhanced",
       PlaceIsolatedOrderEnhancedResponseSchema,
-      PlaceIsolatedLimitOrderRequestSchema.parse(routedRequest)
+      PlaceIsolatedLimitOrderRequestSchema.parse(routedRequest),
+      withRequestSignal(undefined, options)
     );
 
     return {
@@ -359,7 +390,8 @@ export class V1OrdersClient {
   }
 
   async placeIsolatedMarketOrder(
-    request: PlaceIsolatedMarketOrderRequest
+    request: PlaceIsolatedMarketOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<InstructionsWithAccountsAndData[]> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -370,13 +402,15 @@ export class V1OrdersClient {
         this.http,
         "/v1/ix/place-isolated-market-order",
         ApiInstructionResponseSchema.array(),
-        PlaceIsolatedMarketOrderRequestSchema.parse(routedRequest)
+        PlaceIsolatedMarketOrderRequestSchema.parse(routedRequest),
+        withRequestSignal(undefined, options)
       )
     ).map(toInstruction);
   }
 
   async placeIsolatedMarketOrderEnhanced(
-    request: PlaceIsolatedMarketOrderRequest
+    request: PlaceIsolatedMarketOrderRequest,
+    options?: RequestSignalOptions
   ): Promise<PlaceIsolatedOrderEnhancedInstructionsResponse> {
     const routedRequest = await withDefaultFlightOrderRouting(
       request,
@@ -386,7 +420,8 @@ export class V1OrdersClient {
       this.http,
       "/v1/ix/place-isolated-market-order-enhanced",
       PlaceIsolatedOrderEnhancedResponseSchema,
-      PlaceIsolatedMarketOrderRequestSchema.parse(routedRequest)
+      PlaceIsolatedMarketOrderRequestSchema.parse(routedRequest),
+      withRequestSignal(undefined, options)
     );
 
     return {

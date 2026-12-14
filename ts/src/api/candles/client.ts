@@ -1,4 +1,8 @@
-import type { HttpTransport, ParamValue } from "@/http/transport";
+import type {
+  HttpTransport,
+  ParamValue,
+  RequestSignalOptions,
+} from "@/http/transport";
 import { get } from "@/http/transport";
 import {
   ApiCandleSchema,
@@ -9,6 +13,7 @@ import {
   type TradingCandlesV2Query,
 } from "./types";
 import { compactParams } from "@/api/utils/query";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 
 const DEFAULT_CANDLES_V2_LIMIT = 1_000;
 
@@ -60,19 +65,27 @@ export class V1CandlesClient {
 
   async getCandles(
     symbol: string,
-    params?: TradingCandlesQuery
+    params?: TradingCandlesQuery,
+    options?: RequestSignalOptions
   ): Promise<ApiCandle[]> {
-    return get(this.http, `/v1/candles/${symbol}`, ApiCandleSchema.array(), {
-      params: compactParams(params),
-    });
+    return get(
+      this.http,
+      `/v1/candles/${symbol}`,
+      ApiCandleSchema.array(),
+      withRequestSignal({ params: compactParams(params) }, options)
+    );
   }
 
   async getCandlesV2(
     symbol: string,
-    params: TradingCandlesV2Query
+    params: TradingCandlesV2Query,
+    options?: RequestSignalOptions
   ): Promise<CandlesV2Response> {
-    return get(this.http, `/v1/candles_v2/${symbol}`, CandlesV2ResponseSchema, {
-      params: buildCandlesV2Query(params),
-    });
+    return get(
+      this.http,
+      `/v1/candles_v2/${symbol}`,
+      CandlesV2ResponseSchema,
+      withRequestSignal({ params: buildCandlesV2Query(params) }, options)
+    );
   }
 }

@@ -1,6 +1,7 @@
 export type {
   HttpTransport,
   RequestOptions,
+  RequestSignalOptions,
   QueryParams,
   ParamValue,
 } from "./transport";

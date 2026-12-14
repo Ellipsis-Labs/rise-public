@@ -2,7 +2,12 @@ import {
   ApiInstructionResponseSchema,
   type ApiInstructionResponse,
 } from "@/api/orders/types";
-import { post, type HttpTransport } from "@/http/transport";
+import {
+  post,
+  type HttpTransport,
+  type RequestSignalOptions,
+} from "@/http/transport";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import {
   BuildSwapTransactionRequestSchema,
   SwapTransactionVersionSchema,
@@ -822,9 +827,20 @@ export function fetchCollateralSwapPlan(
   request: CollateralSwapPlanRequest,
   http: HttpTransport
 ): Promise<CollateralSwapPlan>;
+export function fetchCollateralSwapPlan(
+  request: AttestedCollateralSwapPlanRequest,
+  http: HttpTransport,
+  options?: RequestSignalOptions
+): Promise<AttestedCollateralSwapPlan>;
+export function fetchCollateralSwapPlan(
+  request: CollateralSwapPlanRequest,
+  http: HttpTransport,
+  options?: RequestSignalOptions
+): Promise<CollateralSwapPlan>;
 export async function fetchCollateralSwapPlan(
   request: CollateralSwapPlanRequest,
-  http: HttpTransport
+  http: HttpTransport,
+  options?: RequestSignalOptions
 ): Promise<CollateralSwapPlan> {
   const { assetIn, assetOut } = request;
   if (
@@ -841,9 +857,13 @@ export async function fetchCollateralSwapPlan(
   if ((body.traderSubaccountIndex ?? 0) !== 0) {
     throw new CollateralSwapPlanError("trader_mismatch");
   }
-  const plan = await post(http, SWAP_PATH, SwapPlanResponseSchema, body, {
-    auth: "required",
-  });
+  const plan = await post(
+    http,
+    SWAP_PATH,
+    SwapPlanResponseSchema,
+    body,
+    withRequestSignal({ auth: "required" }, options)
+  );
 
   const validatedPlan = validateCollateralSwapPlan(plan, request);
   await assertSpotCustodyAta(plan, request);
