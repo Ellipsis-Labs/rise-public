@@ -1,8 +1,9 @@
 import type { TwapOrdersQueryParams, TwapSnapshot } from "./twap";
 import { TwapSnapshotSchema } from "./twap";
 import type { HttpTransport } from "@/http/transport";
-import type { ParamValue } from "@/http/transport";
+import type { ParamValue, RequestSignalOptions } from "@/http/transport";
 import { get } from "@/http/transport";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import { PhoenixHttpError } from "@/errors";
 import { getPhoenixTraderSubaccountAddress } from "@/pdas";
 import type { Authority, PhoenixProgramAddress } from "@/primitives";
@@ -52,18 +53,30 @@ export class V1TradersClient {
   /** Returns the trader's TWAP accounts, including dust execution parameters. */
   async getTwap(
     authority: string,
-    request?: TwapOrdersQueryParams
+    request?: TwapOrdersQueryParams,
+    options?: RequestSignalOptions
   ): Promise<TwapSnapshot> {
     return get(
       this.http,
       `/v1/trader/${encodeURIComponent(authority)}/twap`,
       TwapSnapshotSchema,
-      { params: request ? { ...request } : undefined }
+      withRequestSignal(
+        { params: request ? { ...request } : undefined },
+        options
+      )
     );
   }
 
-  async getTrader(pubkey: string): Promise<TraderView> {
-    return get(this.http, `/v1/view/trader/${pubkey}`, TraderViewSchema);
+  async getTrader(
+    pubkey: string,
+    options?: RequestSignalOptions
+  ): Promise<TraderView> {
+    return get(
+      this.http,
+      `/v1/view/trader/${pubkey}`,
+      TraderViewSchema,
+      withRequestSignal(undefined, options)
+    );
   }
 
   /**
@@ -78,7 +91,9 @@ export class V1TradersClient {
     authority: string,
     pdaIndex: number,
     subaccountIndex: number,
-    options?: { phoenixProgramAddress?: PhoenixProgramAddress }
+    options?: {
+      phoenixProgramAddress?: PhoenixProgramAddress;
+    } & RequestSignalOptions
   ): Promise<TraderView | null> {
     const traderKey = await getPhoenixTraderSubaccountAddress({
       authority: address(authority) as Authority,
@@ -87,7 +102,9 @@ export class V1TradersClient {
       phoenixProgramAddress: options?.phoenixProgramAddress,
     });
     try {
-      const trader = await this.getTrader(traderKey);
+      const trader = await this.getTrader(traderKey, {
+        signal: options?.signal,
+      });
       return trader.state.toLowerCase() === "uninitialized" ? null : trader;
     } catch (error) {
       if (error instanceof PhoenixHttpError && error.status === 404) {
@@ -99,7 +116,8 @@ export class V1TradersClient {
 
   async getTraderStateSnapshot(
     authority: string,
-    request?: { traderPdaIndex?: number }
+    request?: { traderPdaIndex?: number },
+    options?: RequestSignalOptions
   ): Promise<TraderStateSnapshotResponse> {
     const params: Record<string, ParamValue> | undefined =
       request?.traderPdaIndex !== undefined
@@ -110,57 +128,73 @@ export class V1TradersClient {
       this.http,
       `/v1/trader/state/${encodeURIComponent(authority)}`,
       TraderStateSnapshotResponseSchema,
-      { params }
+      withRequestSignal({ params }, options)
     );
   }
 
   async getTraderPnl(
     authority: string,
-    request: PnlValuesRequest
+    request: PnlValuesRequest,
+    options?: RequestSignalOptions
   ): Promise<PnlDataPoint[]> {
     return get(
       this.http,
       `/v1/users/${encodeURIComponent(authority)}/pnl`,
       PnlDataPointSchema.array(),
-      { params: buildHistoricalValuesQuery(request) }
+      withRequestSignal(
+        { params: buildHistoricalValuesQuery(request) },
+        options
+      )
     );
   }
 
   async getTraderPortfolioValues(
     traderPubkey: string,
-    request: HistoricalValuesRequest
+    request: HistoricalValuesRequest,
+    options?: RequestSignalOptions
   ): Promise<PortfolioValueDataPoint[]> {
     return get(
       this.http,
       `/v1/traders/${encodeURIComponent(traderPubkey)}/portfolio-values`,
       PortfolioValueDataPointSchema.array(),
-      { params: buildHistoricalValuesQuery(request) }
+      withRequestSignal(
+        { params: buildHistoricalValuesQuery(request) },
+        options
+      )
     );
   }
 
   async getTraderPnlValues(
     traderPubkey: string,
-    request: PnlValuesRequest
+    request: PnlValuesRequest,
+    options?: RequestSignalOptions
   ): Promise<PnlDataPoint[]> {
     return get(
       this.http,
       `/v1/traders/${encodeURIComponent(traderPubkey)}/pnl`,
       PnlDataPointSchema.array(),
-      { params: buildHistoricalValuesQuery(request) }
+      withRequestSignal(
+        { params: buildHistoricalValuesQuery(request) },
+        options
+      )
     );
   }
 
-  async getTraderCapabilities(): Promise<TraderCapabilitiesMetadata> {
+  async getTraderCapabilities(
+    options?: RequestSignalOptions
+  ): Promise<TraderCapabilitiesMetadata> {
     return get(
       this.http,
       "/v1/view/trader-capabilities",
-      TraderCapabilitiesMetadataSchema
+      TraderCapabilitiesMetadataSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async getTraderMarketPnl(
     traderPubkey: string,
-    request?: TraderMarketPnLQueryParams
+    request?: TraderMarketPnLQueryParams,
+    options?: RequestSignalOptions
   ): Promise<TraderMarketPnLSeries[]> {
     const params: Record<string, ParamValue> | undefined = request
       ? {
@@ -182,7 +216,7 @@ export class V1TradersClient {
       this.http,
       `/v1/traders/${encodeURIComponent(traderPubkey)}/pnl/markets`,
       TraderMarketPnLSeriesSchema.array(),
-      { params }
+      withRequestSignal({ params }, options)
     );
   }
 }

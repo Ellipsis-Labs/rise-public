@@ -1,6 +1,7 @@
 import { PhoenixHttpError } from "@/errors";
-import type { HttpTransport } from "@/http/transport";
+import type { HttpTransport, RequestSignalOptions } from "@/http/transport";
 import { get, post } from "@/http/transport";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import { ExchangeSnapshotViewSchema } from "../exchange";
 import {
   buildActivateReferralTxRequest,
@@ -55,16 +56,21 @@ function withReferralActivationAuthContext(error: unknown): never {
 export class V1InviteClient {
   constructor(private readonly http: HttpTransport) {}
 
-  async checkWallet(wallet: string): Promise<CheckWalletResponse> {
+  async checkWallet(
+    wallet: string,
+    options?: RequestSignalOptions
+  ): Promise<CheckWalletResponse> {
     return get(
       this.http,
       `/v1/invite/check/${wallet}`,
-      CheckWalletResponseSchema
+      CheckWalletResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async activateReferral(
-    request: ActivateReferralRequest
+    request: ActivateReferralRequest,
+    options?: RequestSignalOptions
   ): Promise<ActivateInviteResponse> {
     const payload = ActivateReferralRequestSchema.parse(request);
     try {
@@ -73,41 +79,52 @@ export class V1InviteClient {
         "/v1/referral/activate",
         ActivateInviteResponseSchema,
         payload,
-        { auth: "required" }
+        withRequestSignal({ auth: "required" }, options)
       );
     } catch (error) {
       withReferralActivationAuthContext(error);
     }
   }
 
-  async getReferralActivationPermission(): Promise<ReferralActivationPermissionResponse> {
+  async getReferralActivationPermission(
+    options?: RequestSignalOptions
+  ): Promise<ReferralActivationPermissionResponse> {
     return get(
       this.http,
       "/v1/referral/activation-permission",
-      ReferralActivationPermissionResponseSchema
+      ReferralActivationPermissionResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async activateReferralTx(
-    request: ActivateReferralTxRequest
+    request: ActivateReferralTxRequest,
+    options?: RequestSignalOptions
   ): Promise<ActivateReferralTxResponse> {
     const payload = ActivateReferralTxRequestSchema.parse(request);
     return post(
       this.http,
       "/v1/referral/activate-tx",
       ActivateReferralTxResponseSchema,
-      payload
+      payload,
+      withRequestSignal(undefined, options)
     );
   }
 
   async buildActivateReferralTxRequest(
-    params: BuildActivateReferralTxRequestWithClientParams
+    params: BuildActivateReferralTxRequestWithClientParams,
+    options?: RequestSignalOptions
   ): Promise<BuildActivateReferralTxRequestResult> {
     const [permission, snapshot] = await Promise.all([
-      params.permission ?? this.getReferralActivationPermission(),
+      params.permission ?? this.getReferralActivationPermission(options),
       params.exchangeAccounts
         ? undefined
-        : get(this.http, "/v1/exchange/snapshot", ExchangeSnapshotViewSchema),
+        : get(
+            this.http,
+            "/v1/exchange/snapshot",
+            ExchangeSnapshotViewSchema,
+            withRequestSignal(undefined, options)
+          ),
     ]);
 
     return buildActivateReferralTxRequest({

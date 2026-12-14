@@ -1,4 +1,4 @@
-import type { HttpTransport } from "@/http/transport";
+import type { HttpTransport, RequestSignalOptions } from "@/http/transport";
 import { get } from "@/http/transport";
 import type {
   CommodityMarketCalendarResponse,
@@ -22,99 +22,127 @@ import {
   NextMarketCalendarTransitionSchema,
 } from "./types";
 import { compactParams } from "@/api/utils/query";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import type { ExchangeMarketConfig } from "@/api/exchange";
 import { ExchangeMarketConfigSchema } from "@/api/exchange";
 
 export class V1MarketsClient {
   constructor(private http: HttpTransport) {}
 
-  async getMarkets(): Promise<ExchangeMarketConfig[]> {
+  async getMarkets(
+    options?: RequestSignalOptions
+  ): Promise<ExchangeMarketConfig[]> {
     return get(
       this.http,
       "/v1/view/exchange/markets",
-      ExchangeMarketConfigSchema.array()
+      ExchangeMarketConfigSchema.array(),
+      withRequestSignal(undefined, options)
     );
   }
 
-  async getMarket(symbol: string): Promise<ExchangeMarketConfig> {
+  async getMarket(
+    symbol: string,
+    options?: RequestSignalOptions
+  ): Promise<ExchangeMarketConfig> {
     return get(
       this.http,
       `/v1/view/exchange/market/${encodeURIComponent(symbol)}`,
-      ExchangeMarketConfigSchema
+      ExchangeMarketConfigSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async getMarketStatsHistory(
     symbol: string,
-    params?: MarketStatsHistoryParams
+    params?: MarketStatsHistoryParams,
+    options?: RequestSignalOptions
   ): Promise<MarketStatsHistoryResponse> {
     return get(
       this.http,
       `/v1/market/${encodeURIComponent(symbol)}/stats`,
       MarketStatsHistoryResponseSchema,
-      { params: compactParams(params) }
+      withRequestSignal({ params: compactParams(params) }, options)
     );
   }
 
   async getLatestMarketStats(
-    symbol: string
+    symbol: string,
+    options?: RequestSignalOptions
   ): Promise<LatestMarketStatsResponse> {
     return get(
       this.http,
       `/v1/market/${encodeURIComponent(symbol)}/stats/latest`,
-      LatestMarketStatsResponseSchema
+      LatestMarketStatsResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
-  async getLatestMarketsStats(): Promise<LatestMarketsStatsResponse> {
+  async getLatestMarketsStats(
+    options?: RequestSignalOptions
+  ): Promise<LatestMarketsStatsResponse> {
     return get(
       this.http,
       "/v1/markets/stats/latest",
-      LatestMarketsStatsResponseSchema
+      LatestMarketsStatsResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async getNextMarketCalendarTransition(
-    symbol: string
+    symbol: string,
+    options?: RequestSignalOptions
   ): Promise<NextMarketCalendarTransition> {
     return get(
       this.http,
       `/v1/market/${encodeURIComponent(symbol)}/next-market-calendar-transition`,
-      NextMarketCalendarTransitionSchema
+      NextMarketCalendarTransitionSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
-  async getNextCommodityMarketTransition(): Promise<NextCommodityMarketTransition> {
+  async getNextCommodityMarketTransition(
+    options?: RequestSignalOptions
+  ): Promise<NextCommodityMarketTransition> {
     return get(
       this.http,
       "/v1/market/next-commodity-market-transition",
-      NextCommodityMarketTransitionSchema
+      NextCommodityMarketTransitionSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
-  async getMarketCalendar(symbol: string): Promise<MarketCalendarResponse> {
+  async getMarketCalendar(
+    symbol: string,
+    options?: RequestSignalOptions
+  ): Promise<MarketCalendarResponse> {
     return get(
       this.http,
       `/v1/market/${encodeURIComponent(symbol)}/market-calendar`,
-      MarketCalendarResponseSchema
+      MarketCalendarResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async getMarketCalendarById(
-    marketCalendarId: string
+    marketCalendarId: string,
+    options?: RequestSignalOptions
   ): Promise<MarketCalendarRecord> {
     return get(
       this.http,
       `/v1/market-calendar/${encodeURIComponent(marketCalendarId)}`,
-      MarketCalendarRecordSchema
+      MarketCalendarRecordSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
-  async getCommodityMarketCalendar(): Promise<CommodityMarketCalendarResponse> {
+  async getCommodityMarketCalendar(
+    options?: RequestSignalOptions
+  ): Promise<CommodityMarketCalendarResponse> {
     return get(
       this.http,
       "/v1/market/commodity-calendar",
-      CommodityMarketCalendarResponseSchema
+      CommodityMarketCalendarResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 }

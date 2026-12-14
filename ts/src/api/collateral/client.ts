@@ -15,7 +15,8 @@ import {
 } from "./swap";
 import type { HttpTransport } from "@/http/transport";
 import { get, post } from "@/http/transport";
-import type { ParamValue } from "@/http/transport";
+import type { ParamValue, RequestSignalOptions } from "@/http/transport";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import type {
   CollateralAssetsResponse,
   CollateralEventCategory,
@@ -58,7 +59,10 @@ export interface CollateralHistoryPacingOptions {
    * milliseconds. Defaults to 50.
    */
   pageJitterMs?: number;
-  /** Rejects the scan before the next request or during a wait between pages. */
+  /**
+   * Cancels the scan: aborts the page request in flight and any wait between
+   * pages, and rejects before another page is requested.
+   */
   signal?: AbortSignal;
 }
 
@@ -261,122 +265,157 @@ export class V1CollateralClient {
 
   /** Builds an unsigned transaction; the caller signs and submits it. */
   async buildSwapTransaction(
-    request: BuildSwapTransactionRequest
+    request: BuildSwapTransactionRequest,
+    options?: RequestSignalOptions
   ): Promise<BuildSwapTransactionResponse> {
     const resolved = this.withDefaultSwapTransactionVersion(request);
     return post(
       this.http,
       "/v1/ix/swap",
       BuildSwapTransactionResponseSchema,
-      BuildSwapTransactionRequestSchema.parse(resolved)
+      BuildSwapTransactionRequestSchema.parse(resolved),
+      withRequestSignal(undefined, options)
     );
   }
 
   buildValidatedSwapTransaction(
-    request: AttestedCollateralSwapPlanRequest
+    request: AttestedCollateralSwapPlanRequest,
+    options?: RequestSignalOptions
   ): Promise<AttestedCollateralSwapPlan>;
   buildValidatedSwapTransaction(
-    request: CollateralSwapPlanRequest
+    request: CollateralSwapPlanRequest,
+    options?: RequestSignalOptions
   ): Promise<CollateralSwapPlan>;
   async buildValidatedSwapTransaction(
-    request: CollateralSwapPlanRequest
+    request: CollateralSwapPlanRequest,
+    options?: RequestSignalOptions
   ): Promise<CollateralSwapPlan> {
     return fetchCollateralSwapPlan(
       this.withDefaultSwapTransactionVersion(request),
-      this.http
+      this.http,
+      options
     );
   }
 
-  async getAssets(): Promise<CollateralAssetsResponse> {
+  async getAssets(
+    options?: RequestSignalOptions
+  ): Promise<CollateralAssetsResponse> {
     return get(
       this.http,
       "/v1/collateral/assets",
-      CollateralAssetsResponseSchema
+      CollateralAssetsResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async getUserCollateralTotals(
-    userPubkey: string
+    userPubkey: string,
+    options?: RequestSignalOptions
   ): Promise<CollateralTotalsResponse> {
     return get(
       this.http,
       `/v1/users/${encodeURIComponent(userPubkey)}/collateral-totals`,
-      CollateralTotalsResponseSchema
+      CollateralTotalsResponseSchema,
+      withRequestSignal(undefined, options)
     );
   }
 
   async getUserCollateralHistory(
     userPubkey: string,
-    request?: Omit<CollateralHistoryRequest, "pdaIndex">
+    request?: Omit<CollateralHistoryRequest, "pdaIndex">,
+    options?: RequestSignalOptions
   ): Promise<CollateralHistoryResponse> {
     return get(
       this.http,
       `/v1/users/${encodeURIComponent(userPubkey)}/collateral-history`,
       CollateralHistoryResponseSchema,
-      { params: buildCollateralHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildCollateralHistoryQuery(request) },
+        options
+      )
     );
   }
 
   async getTraderCollateralHistory(
     authority: string,
-    request?: CollateralHistoryRequest
+    request?: CollateralHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<CollateralHistoryResponse> {
     return get(
       this.http,
       `/v1/trader/${encodeURIComponent(authority)}/collateral-history`,
       CollateralHistoryResponseSchema,
-      { params: buildCollateralHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildCollateralHistoryQuery(request) },
+        options
+      )
     );
   }
 
   async getTraderPdaCollateralHistory(
     traderPubkey: string,
-    request?: Omit<CollateralHistoryRequest, "pdaIndex">
+    request?: Omit<CollateralHistoryRequest, "pdaIndex">,
+    options?: RequestSignalOptions
   ): Promise<CollateralHistoryResponse> {
     return get(
       this.http,
       `/v1/traders/${encodeURIComponent(traderPubkey)}/collateral-history`,
       CollateralHistoryResponseSchema,
-      { params: buildCollateralHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildCollateralHistoryQuery(request) },
+        options
+      )
     );
   }
 
   /** Mixed history across quote and spot collateral assets. */
   async getUserCollateralHistoryV2(
     userPubkey: string,
-    request: Omit<CollateralHistoryV2Request, "pdaIndex">
+    request: Omit<CollateralHistoryV2Request, "pdaIndex">,
+    options?: RequestSignalOptions
   ): Promise<CollateralHistoryV2Response> {
     return get(
       this.http,
       `/v1/users/${encodeURIComponent(userPubkey)}/collateral-history-v2`,
       CollateralHistoryV2ResponseSchema,
-      { params: buildCollateralHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildCollateralHistoryQuery(request) },
+        options
+      )
     );
   }
 
   /** Mixed history across quote and spot collateral assets. */
   async getTraderCollateralHistoryV2(
     authority: string,
-    request: CollateralHistoryV2Request
+    request: CollateralHistoryV2Request,
+    options?: RequestSignalOptions
   ): Promise<CollateralHistoryV2Response> {
     return get(
       this.http,
       `/v1/trader/${encodeURIComponent(authority)}/collateral-history-v2`,
       CollateralHistoryV2ResponseSchema,
-      { params: buildCollateralHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildCollateralHistoryQuery(request) },
+        options
+      )
     );
   }
 
   /** Mixed history across quote and spot collateral assets. */
   async getTraderPdaCollateralHistoryV2(
     traderPubkey: string,
-    request: Omit<CollateralHistoryV2Request, "pdaIndex">
+    request: Omit<CollateralHistoryV2Request, "pdaIndex">,
+    options?: RequestSignalOptions
   ): Promise<CollateralHistoryV2Response> {
     return get(
       this.http,
       `/v1/traders/${encodeURIComponent(traderPubkey)}/collateral-history-v2`,
       CollateralHistoryV2ResponseSchema,
-      { params: buildCollateralHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildCollateralHistoryQuery(request) },
+        options
+      )
     );
   }
 
@@ -392,11 +431,11 @@ export class V1CollateralClient {
     const allEvents: CollateralHistoryResponse["data"] = [];
     await paginateHistory(
       (nextCursor) =>
-        this.getUserCollateralHistory(userPubkey, {
-          ...request,
-          limit: pageSize,
-          nextCursor,
-        }),
+        this.getUserCollateralHistory(
+          userPubkey,
+          { ...request, limit: pageSize, nextCursor },
+          { signal: pacing.signal }
+        ),
       pacing,
       (data) => allEvents.push(...data)
     );
@@ -412,11 +451,11 @@ export class V1CollateralClient {
     const allEvents: CollateralHistoryResponse["data"] = [];
     await paginateHistory(
       (nextCursor) =>
-        this.getTraderCollateralHistory(authority, {
-          ...request,
-          limit: pageSize,
-          nextCursor,
-        }),
+        this.getTraderCollateralHistory(
+          authority,
+          { ...request, limit: pageSize, nextCursor },
+          { signal: pacing.signal }
+        ),
       pacing,
       (data) => allEvents.push(...data)
     );
@@ -435,11 +474,11 @@ export class V1CollateralClient {
     const allEvents: CollateralHistoryResponse["data"] = [];
     await paginateHistory(
       (nextCursor) =>
-        this.getTraderPdaCollateralHistory(traderPubkey, {
-          ...request,
-          limit: pageSize,
-          nextCursor,
-        }),
+        this.getTraderPdaCollateralHistory(
+          traderPubkey,
+          { ...request, limit: pageSize, nextCursor },
+          { signal: pacing.signal }
+        ),
       pacing,
       (data) => allEvents.push(...data)
     );
@@ -456,7 +495,10 @@ export class V1CollateralClient {
     options: CollateralHistoryV2PaginationOptions = {}
   ): Promise<CollateralEventV2[]> {
     return paginateCollateralHistoryV2(
-      (page) => this.getUserCollateralHistoryV2(userPubkey, page),
+      (page) =>
+        this.getUserCollateralHistoryV2(userPubkey, page, {
+          signal: options.signal,
+        }),
       options
     );
   }
@@ -472,12 +514,16 @@ export class V1CollateralClient {
   ): Promise<CollateralEventV2[]> {
     return paginateCollateralHistoryV2(
       (page) =>
-        this.getTraderCollateralHistoryV2(authority, {
-          ...page,
-          ...(options.pdaIndex === undefined
-            ? {}
-            : { pdaIndex: options.pdaIndex }),
-        }),
+        this.getTraderCollateralHistoryV2(
+          authority,
+          {
+            ...page,
+            ...(options.pdaIndex === undefined
+              ? {}
+              : { pdaIndex: options.pdaIndex }),
+          },
+          { signal: options.signal }
+        ),
       options
     );
   }
@@ -491,7 +537,10 @@ export class V1CollateralClient {
     options: CollateralHistoryV2PaginationOptions = {}
   ): Promise<CollateralEventV2[]> {
     return paginateCollateralHistoryV2(
-      (page) => this.getTraderPdaCollateralHistoryV2(traderPubkey, page),
+      (page) =>
+        this.getTraderPdaCollateralHistoryV2(traderPubkey, page, {
+          signal: options.signal,
+        }),
       options
     );
   }

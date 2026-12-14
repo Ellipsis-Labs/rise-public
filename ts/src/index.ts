@@ -174,7 +174,12 @@ export {
 } from "./computeUnits";
 export * from "./hawkeye";
 
-export type { HttpTransport, RequestOptions, QueryParams } from "./http";
+export type {
+  HttpTransport,
+  RequestOptions,
+  RequestSignalOptions,
+  QueryParams,
+} from "./http";
 export { send, get, post, put, patch, del } from "./http";
 export type {
   ParamValue,

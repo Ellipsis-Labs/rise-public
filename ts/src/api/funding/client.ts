@@ -1,6 +1,7 @@
 import type { HttpTransport } from "@/http/transport";
 import { get } from "@/http/transport";
-import type { ParamValue } from "@/http/transport";
+import type { ParamValue, RequestSignalOptions } from "@/http/transport";
+import { withRequestSignal } from "@/api/utils/requestOptions";
 import type {
   FundingHourlyHistoryResponse,
   FundingHourlyRequest,
@@ -63,7 +64,8 @@ export class V1FundingClient {
 
   async getUserFundingHourly(
     userPubkey: string,
-    request?: FundingHourlyRequest
+    request?: FundingHourlyRequest,
+    options?: RequestSignalOptions
   ): Promise<FundingHourlyHistoryResponse> {
     const params: Record<string, ParamValue> = {};
 
@@ -76,15 +78,17 @@ export class V1FundingClient {
       this.http,
       `/v1/users/${encodeURIComponent(userPubkey)}/funding-hourly`,
       FundingHourlyHistoryResponseSchema,
-      {
-        params: Object.keys(params).length > 0 ? params : undefined,
-      }
+      withRequestSignal(
+        { params: Object.keys(params).length > 0 ? params : undefined },
+        options
+      )
     );
   }
 
   async getTraderFundingHistory(
     authority: string,
-    request?: TraderFundingHistoryRequest
+    request?: TraderFundingHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<TraderFundingHistoryResponse> {
     const params: Record<string, ParamValue> = {};
 
@@ -100,42 +104,51 @@ export class V1FundingClient {
       this.http,
       `/v1/trader/${encodeURIComponent(authority)}/funding-history`,
       TraderFundingHistoryResponseSchema,
-      { params: Object.keys(params).length > 0 ? params : undefined }
+      withRequestSignal(
+        { params: Object.keys(params).length > 0 ? params : undefined },
+        options
+      )
     );
   }
 
   async getFundingRateHistory(
     symbol: string,
-    request?: FundingRateHistoryRequest
+    request?: FundingRateHistoryRequest,
+    options?: RequestSignalOptions
   ): Promise<FundingRateHistoryResponse> {
     return get(
       this.http,
       `/v1/funding/${encodeURIComponent(symbol)}/rates`,
       FundingRateHistoryResponseSchema,
-      { params: buildFundingRateHistoryQuery(request) }
+      withRequestSignal(
+        { params: buildFundingRateHistoryQuery(request) },
+        options
+      )
     );
   }
 
   async getFundingOverview(
-    request?: FundingOverviewRequest
+    request?: FundingOverviewRequest,
+    options?: RequestSignalOptions
   ): Promise<FundingOverviewResponse> {
     return get(
       this.http,
       "/v1/funding/overview",
       FundingOverviewResponseSchema,
-      { params: buildFundingOverviewQuery(request) }
+      withRequestSignal({ params: buildFundingOverviewQuery(request) }, options)
     );
   }
 
   async getFundingOverviewBySymbol(
     symbol: string,
-    request?: FundingOverviewRequest
+    request?: FundingOverviewRequest,
+    options?: RequestSignalOptions
   ): Promise<FundingOverviewSeries> {
     return get(
       this.http,
       `/v1/funding/overview/${encodeURIComponent(symbol)}`,
       FundingOverviewSeriesSchema,
-      { params: buildFundingOverviewQuery(request) }
+      withRequestSignal({ params: buildFundingOverviewQuery(request) }, options)
     );
   }
 }

@@ -643,7 +643,8 @@ swept.
 collateral history V2 and can filter by `subaccountIndex`, `assetIndex`, and
 `category`. These helpers and the V1 `getAll*CollateralHistory` helpers wait
 100 ms plus up to 50 ms of random jitter between pages; set `pageDelayMs` and
-`pageJitterMs` to change that, and pass `signal` to cancel a scan.
+`pageJitterMs` to change that, and pass `signal` to cancel a scan, including
+the page request in flight.
 `client.api.traders().getTraderSubaccount(authority, pdaIndex,
 subaccountIndex)` returns one subaccount's trader view, or `null` when it does
 not exist.
@@ -791,6 +792,25 @@ Available groups include:
 - `orders()`
 - `traders()`
 - `trades()`
+
+Every route client method accepts a trailing `{ signal }` option. Aborting the
+signal cancels the request, any rate-limit retry wait, and reading of the
+response body, and the call rejects with an `AbortError`:
+
+```ts
+const controller = new AbortController();
+const candles = client.api
+  .candles()
+  .getCandlesV2(
+    "SOL",
+    { timeframe: "1m", from, to },
+    { signal: controller.signal }
+  );
+controller.abort();
+```
+
+Aborting a `POST` only stops the client from waiting. If the server already
+received the request, its effects are not reversed.
 
 ## Authentication
 

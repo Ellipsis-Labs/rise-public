@@ -3,6 +3,28 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.16.1 - 2026-12-14
+
+Source Phoenix commit: `5f0663d22bc072ff93c667d2658d7ede2c952f10`
+
+### Summary
+
+- Every typed route client method (candles, markets, traders, collateral, positions, orders, trades, funding, orderbook, exchange, notifications, invite) now accepts an optional trailing `{ signal }` argument. Aborting it cancels the request, any rate-limit retry wait, and reading of the response body. The call rejects with an `AbortError`.
+- The `getAll*CollateralHistory` and `getAll*CollateralHistoryV2` scans now forward `signal` to each page request. Aborting cancels the page in flight, not just the wait between pages.
+- `getTraderSubaccount` accepts `signal` in its existing options object. An abort rejects the call and does not return `null`.
+- New exported type `RequestSignalOptions` (`Pick<RequestOptions, "signal">`). `fetchCollateralSwapPlan` and `V1CollateralClient.buildValidatedSwapTransaction` accept it as an optional trailing argument.
+- Updated the generated program error metadata: error 8453 is now `MarketInvalidSettleAmount` ("Settle amount is zero or exceeds the long or short position"), replacing `MarketNoPositionToSettle`.
+
+### Breaking Changes
+
+- None identified in the synced diff. The new `options` parameter is optional on every method, and requests without a signal send the same options as before. The program error 8453 name and message changed, so code that matches on `MarketNoPositionToSettle` or its message text needs updating.
+
+### Consumer Notes
+
+- Pass the signal as the last argument: `client.api.candles().getCandlesV2("SOL", query, { signal: controller.signal })`.
+- Aborting a `POST` only stops the client from waiting. If the server already received the request, its effects are not reversed.
+- Collateral history scans (`getAll*CollateralHistory*`) take `signal` in their existing pacing options, as before.
+
 ## v0.16.0 - 2026-12-10
 
 Source Phoenix commit: `443d9b296412e30b756c10bfaa857ac287a1e7ac`
