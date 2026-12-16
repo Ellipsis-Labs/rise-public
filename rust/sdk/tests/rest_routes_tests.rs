@@ -228,6 +228,73 @@ async fn market_view_uses_canonical_symbol_and_decodes_commodity_metadata() {
 }
 
 #[tokio::test]
+async fn sparklines_use_one_encoded_request_and_preserve_mixed_results() {
+    use phoenix_rise::types::sparkline::MarketSparklineStatus;
+
+    let response = serde_json::json!({
+        "window": "24h", "timeframe": "30m", "toMs": 3_600_001,
+        "series": [
+            {"symbol":"kBONK", "status":"ok", "fromMs":0, "points":[[1_800_000,1.2],[3_600_000,1.4]]},
+            {"symbol":"A+B", "status":"unknown_market", "fromMs":null, "points":[]}
+        ]
+    });
+    let (server, base_url) = MockServer::spawn(vec![Route::ok(
+        "/v1/markets/sparklines",
+        response.to_string(),
+    )])
+    .await;
+    let response = client(&base_url)
+        .markets()
+        .get_sparklines(&[" kbonk ", "A+B", "kBONK"])
+        .await
+        .unwrap();
+
+    let requests = server.observed();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].uri,
+        "/v1/markets/sparklines?symbols=kbonk%2CA%2BB%2CkBONK"
+    );
+    assert_eq!(response.series.len(), 2);
+    assert_eq!(response.series[0].symbol, "kBONK");
+    assert_eq!(
+        response.series[0].points,
+        [(1_800_000, 1.2), (3_600_000, 1.4)]
+    );
+    assert_eq!(
+        response.series[1].status,
+        MarketSparklineStatus::UnknownMarket
+    );
+    assert!(response.series[1].points.is_empty());
+}
+
+#[tokio::test]
+async fn sparklines_validate_inputs_before_sending_and_preserve_http_errors() {
+    let (server, base_url) = MockServer::spawn(vec![Route::status(
+        "/v1/markets/sparklines",
+        StatusCode::BAD_REQUEST,
+    )])
+    .await;
+    let http = client(&base_url);
+    let markets = http.markets();
+    for symbols in [
+        &[][..],
+        &[" "],
+        &["SOL", "BTC,ETH"],
+        &["A\0B"],
+        &["SOL"; 501],
+    ] {
+        assert!(markets.get_sparklines(symbols).await.is_err());
+    }
+    assert!(server.observed().is_empty());
+    for symbols in [&["SOL"][..], &["SOL"; 500]] {
+        let error = markets.get_sparklines(symbols).await.unwrap_err();
+        assert_eq!(error.status(), Some(400));
+    }
+    assert_eq!(server.observed().len(), 2);
+}
+
+#[tokio::test]
 async fn price_history_uses_canonical_symbol_and_serializes_rfc3339_times() {
     let (server, base_url) =
         MockServer::spawn(vec![Route::ok("/v1/prices/SOL/history", PRICE_HISTORY)]).await;

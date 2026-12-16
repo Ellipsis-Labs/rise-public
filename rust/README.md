@@ -104,6 +104,25 @@ Typed REST access without the reconnecting live runtime.
   A 401 is reported as `PhoenixHttpError::Authentication`, preserving the
   server's error code and message without retrying or recording a refresh failure.
 
+#### Market sparklines
+
+Fetch up to 500 symbols in one request. Each market appears once, in the order
+first requested. Only `Ok` series carry points. Each point is a UTC bucket start
+in Unix milliseconds and a mark close. There are up to 48 half-hour buckets
+over 24 hours, and the current close can still change.
+
+```rust
+use phoenix_rise::api::{PhoenixHttpClient, PhoenixHttpError};
+
+async fn show_sparklines(client: &PhoenixHttpClient) -> Result<(), PhoenixHttpError> {
+    let batch = client.markets().get_sparklines(&["BTC", "ETH"]).await?;
+    for row in batch.series {
+        println!("{} {:?} {:?}", row.symbol, row.status, row.points);
+    }
+    Ok(())
+}
+```
+
 #### Atomic isolated market entry with TP/SL v2
 
 Opt in with `PlaceIsolatedMarketOrderV2Request` and

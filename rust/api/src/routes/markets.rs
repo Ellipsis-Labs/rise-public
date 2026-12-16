@@ -1,6 +1,6 @@
 use phoenix_rise_types::prelude::{
     CommodityMarketCalendarResponse, ExchangeMarketConfig, MarkPriceResponse,
-    MarketCalendarResponse, MarketView, NextCommodityMarketTransition,
+    MarketCalendarResponse, MarketSparklinesResponse, MarketView, NextCommodityMarketTransition,
     NextMarketCalendarTransition, OrderbookView, PriceHistoryQuery, PriceHistoryResponse,
 };
 
@@ -40,6 +40,38 @@ impl MarketsClient<'_> {
         let symbol = self.http.canonical_market_symbol(symbol).await;
         self.http
             .get_json_with_query(&format!("/v1/prices/{}/history", symbol), &query)
+            .await
+    }
+
+    /// Fetch 24h of half-hour mark closes for 1–500 symbols in one request.
+    /// The server resolves aliases and returns each market once, in request
+    /// order.
+    pub async fn get_sparklines(
+        &self,
+        symbols: &[&str],
+    ) -> Result<MarketSparklinesResponse, PhoenixHttpError> {
+        use phoenix_rise_types::sparkline::MAX_SPARKLINE_SYMBOLS;
+
+        if !(1..=MAX_SPARKLINE_SYMBOLS).contains(&symbols.len()) {
+            return Err(PhoenixHttpError::ParseFailed(
+                "expected 1 to 500 symbols".into(),
+            ));
+        }
+        let mut csv = String::new();
+        for symbol in symbols {
+            let symbol = symbol.trim();
+            if symbol.is_empty() || symbol.contains([',', '\0']) {
+                return Err(PhoenixHttpError::ParseFailed(
+                    "invalid sparkline symbol".into(),
+                ));
+            }
+            if !csv.is_empty() {
+                csv.push(',');
+            }
+            csv.push_str(symbol);
+        }
+        self.http
+            .get_json_with_query("/v1/markets/sparklines", &[("symbols", csv)])
             .await
     }
 
