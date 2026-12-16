@@ -338,6 +338,9 @@ const client = createPhoenixClient();
 const exchange = await client.api.exchange().getExchange();
 const metadata = await client.exchange.ready();
 const markets = await client.api.markets().getMarkets();
+const sparklines = await client.api.markets().getSparklines({
+  symbols: ["BTC", "ETH", "SOL"],
+});
 const now = Date.now();
 const candlesPage = await client.api.candles().getCandlesV2("SOL", {
   timeframe: "1m",
@@ -355,6 +358,30 @@ partial-bar control, mark-price OHLC, external-source metadata, and `isFinal`.
 `getCandles` stays on the legacy endpoint to preserve its millisecond-timestamp
 array response, exchange-only default, server-relative finalized window, and
 2,500-bar limit.
+
+### Market sparklines
+
+`getSparklines({ symbols }, { signal })` fetches the last 24 hours of mark
+prices in 30-minute intervals. Each market has up to 48 points, including the
+current partial interval. The only query field is `symbols`. Use `getCandlesV2`
+for finer detail or other time windows. Pass an optional `AbortSignal` as
+`signal` to cancel the request.
+
+Supply 1–500 symbols per request. Duplicates count toward this limit. Split
+large batches if the encoded URL would exceed the gateway's URL length limit,
+which can happen with long symbols even within the 500-symbol limit.
+
+The response contains one `series` entry per distinct market in request order.
+An `ok` entry has ascending `[bucketStartMs, markClose]` pairs in
+`[fromMs, toMs)`. Times are Unix milliseconds. The server requires a usable
+one-minute candle that started within the last two minutes. A live mark may
+update the current half-hour close between candle broadcasts. A bucket start
+does not indicate when the underlying price last changed.
+
+Check each entry's `status` before drawing. Only `ok` carries points. Other
+entries distinguish `empty`, `unknown_market`, `stale` and `unavailable`.
+Unrecognized statuses decode as `unknown` with no points so other series
+remain usable.
 
 ### Unified HTTP + auth + WebSocket client
 
