@@ -3,6 +3,35 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.21.2 - 2026-12-16
+
+Source Phoenix commit: `24b26639677cc64ae04b53f9c3252bf49636f29b`
+
+### Summary
+
+- **api / types:** Added `MarketsClient::get_sparklines(&[&str])`, which fetches 24 hours of half-hour mark closes for 1–500 symbols in one `GET /v1/markets/sparklines` request. The new `phoenix_rise::types::sparkline` module and its prelude re-exports are `MarketSparklinesResponse`, `MarketSparklineSeries`, `MarketSparklineStatus` and `MarketSparklinePoint`. The module needs the `serde` feature. The README has a usage example.
+- **ix:** Added the `SizeUpArena` and `SizeDownArena` instructions to `PhoenixInstruction`, so `PhoenixInstruction::ALL` now has 119 entries. The discriminants, diagnostics catalog and SDK instruction fixtures were updated to match.
+- **ix:** Updated the program error catalog. `ExchangeActiveTraderCapacityReached` (8197) is now `ExchangeGlobalTraderIndexFull`. `MarketNoPositionToSettle` (8453) is now `MarketInvalidSettleAmount`. The new `ExchangeActiveTraderBufferFull` (8202) replaces `TraderActiveBufferFull` (16407), which was removed.
+- **accounts:** `is_trader_reduce_only` now returns true for any trader without the risk-increase capability, which includes frozen traders and traders with no capabilities set. `is_trader_frozen` now also returns true for a trader with no capabilities set.
+- **workspace:** All Rise crates are bumped to `0.21.2`.
+
+### Breaking Changes
+
+- **accounts:** `is_trader_reduce_only` and `is_trader_frozen` (and the matching `TraderCapabilityFlags` methods) return different results for some flag values:
+  - Previously, `is_trader_reduce_only` required place-market, withdraw and deposit to be set. A frozen trader was not reduce-only. Now a frozen trader is reduce-only.
+  - Previously, `is_trader_frozen` required place-market to be set. Now a zero-capability trader counts as frozen.
+  - Code that treated "reduce-only" and "frozen" as mutually exclusive, or that relied on the old flag combinations, needs to be reviewed.
+- **ix:** Error-catalog names and codes changed. Code that matches on these names or relies on code 16407 must be updated:
+  - Code 8197 is renamed from `ExchangeActiveTraderCapacityReached` to `ExchangeGlobalTraderIndexFull`.
+  - Code 8453 is renamed from `MarketNoPositionToSettle` to `MarketInvalidSettleAmount`.
+  - Code 16407 (`TraderActiveBufferFull`) is removed. Its replacement is `ExchangeActiveTraderBufferFull` at code 8202.
+
+### Consumer Notes
+
+- `get_sparklines` validates its input before sending a request. It returns `PhoenixHttpError::ParseFailed` for an empty list, more than 500 symbols, or a symbol that is blank or contains `,` or `\0`. Symbols are trimmed.
+- `MarketSparklinesResponse` validates the response strictly. It must be a `24h` window with `30m` buckets. It rejects duplicate symbols and misaligned, out-of-order or non-positive points. Only `Ok` series carry points, with 1 to 48 per series. A status the SDK doesn't recognize deserializes as `MarketSparklineStatus::Unknown`, with no points, so the other markets in the batch still decode.
+- If you exhaustively match on `PhoenixInstruction`, add arms for `SizeUpArena` and `SizeDownArena`.
+
 ## v0.21.1 - 2026-12-10
 
 Source Phoenix commit: `443d9b296412e30b756c10bfaa857ac287a1e7ac`

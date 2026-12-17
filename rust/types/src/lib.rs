@@ -44,6 +44,8 @@ pub mod price;
 #[cfg(feature = "serde")]
 pub mod service_accounts;
 #[cfg(feature = "serde")]
+pub mod sparkline;
+#[cfg(feature = "serde")]
 pub mod swap;
 #[cfg(feature = "serde")]
 pub mod trader;
@@ -141,6 +143,10 @@ pub mod prelude {
     pub use super::service_accounts::{
         CreateServiceAccountRequest, CreateServiceKeyRequest, ServiceAccountDto,
         ServiceAccountKeyDto, ServiceAccountResponse, UpdateStatusRequest,
+    };
+    pub use super::sparkline::{
+        MarketSparklinePoint, MarketSparklineSeries, MarketSparklineStatus,
+        MarketSparklinesResponse,
     };
     pub use super::swap::{
         BuildSwapTransactionRequest, BuildSwapTransactionResponse,

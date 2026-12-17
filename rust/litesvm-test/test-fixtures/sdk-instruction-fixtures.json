@@ -664,6 +664,26 @@
     {
       "program": "phoenix-eternal",
       "enumName": "PhoenixInstruction",
+      "instructionName": "SizeUpArena",
+      "snakeCaseName": "size_up_arena",
+      "preimage": "global:size_up_arena",
+      "tag": "15617559263321266067",
+      "discriminatorHex": "9317e09467b7bcd8",
+      "discriminatorBase64": "kxfglGe3vNg="
+    },
+    {
+      "program": "phoenix-eternal",
+      "enumName": "PhoenixInstruction",
+      "instructionName": "SizeDownArena",
+      "snakeCaseName": "size_down_arena",
+      "preimage": "global:size_down_arena",
+      "tag": "7845396542978701073",
+      "discriminatorHex": "11b752d29672e06c",
+      "discriminatorBase64": "EbdS0pZy4Gw="
+    },
+    {
+      "program": "phoenix-eternal",
+      "enumName": "PhoenixInstruction",
       "instructionName": "RemoveOracle",
       "snakeCaseName": "remove_oracle",
       "preimage": "global:remove_oracle",

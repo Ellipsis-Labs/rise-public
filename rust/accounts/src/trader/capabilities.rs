@@ -516,22 +516,18 @@ pub const fn is_trader_cold(flags: u32) -> bool {
     flags != 0 && !is_trader_hot(flags)
 }
 
-/// Returns true when the trader can only reduce risk but can still move
-/// collateral.
+/// Returns true when the trader cannot increase risk. This includes a frozen
+/// trader, and a trader with no capabilities set.
 #[inline(always)]
 pub const fn is_trader_reduce_only(flags: u32) -> bool {
-    flags & TRADER_CAPABILITY_CAN_PLACE_MARKET != 0
-        && flags & TRADER_CAPABILITY_CAN_RISK_INCREASE == 0
-        && flags & TRADER_CAPABILITY_CAN_WITHDRAW != 0
-        && flags & TRADER_CAPABILITY_CAN_DEPOSIT != 0
+    flags & TRADER_CAPABILITY_CAN_RISK_INCREASE == 0
 }
 
 /// Returns true when the trader is quarantined from risk increases and
-/// collateral movement.
+/// collateral movement. This includes a trader with no capabilities set.
 #[inline(always)]
 pub const fn is_trader_frozen(flags: u32) -> bool {
-    flags & TRADER_CAPABILITY_CAN_PLACE_MARKET != 0
-        && flags & TRADER_CAPABILITY_CAN_RISK_INCREASE == 0
+    is_trader_reduce_only(flags)
         && flags & TRADER_CAPABILITY_CAN_WITHDRAW == 0
         && flags & TRADER_CAPABILITY_CAN_DEPOSIT == 0
 }
@@ -622,6 +618,7 @@ mod tests {
 
         let frozen = TraderCapabilityFlags::frozen_hot();
         assert!(frozen.is_frozen());
+        assert!(frozen.is_reduce_only());
         assert!(frozen.allows(TraderCapabilityKind::RiskReducingTrade));
         assert!(!frozen.allows(TraderCapabilityKind::RiskIncreasingTrade));
         assert!(!frozen.allows(TraderCapabilityKind::DepositCollateral));

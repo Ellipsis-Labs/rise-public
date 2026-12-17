@@ -321,6 +321,8 @@ define_instruction_discriminants! {
         Log => "log",
         InitializeArena => "initialize_arena",
         RemoveEmptyArena => "remove_empty_arena",
+        SizeUpArena => "size_up_arena",
+        SizeDownArena => "size_down_arena",
         RemoveOracle => "remove_oracle",
         RemoveAllOracles => "remove_all_oracles",
         CreatePermission => "create_permission",
