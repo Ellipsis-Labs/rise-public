@@ -1,5 +1,11 @@
 import type { HttpTransport, RequestSignalOptions } from "@/http/transport";
 import { get } from "@/http/transport";
+import {
+  type MarketSparklinesQuery,
+  MarketSparklinesQuerySchema,
+  type MarketSparklinesResponse,
+  MarketSparklinesResponseSchema,
+} from "@/api/markets/sparklines";
 import type {
   CommodityMarketCalendarResponse,
   LatestMarketStatsResponse,
@@ -85,6 +91,19 @@ export class V1MarketsClient {
       "/v1/markets/stats/latest",
       LatestMarketsStatsResponseSchema,
       withRequestSignal(undefined, options)
+    );
+  }
+
+  async getSparklines(
+    query: MarketSparklinesQuery,
+    options?: RequestSignalOptions
+  ): Promise<MarketSparklinesResponse> {
+    const { symbols } = MarketSparklinesQuerySchema.parse(query);
+    return get(
+      this.http,
+      "/v1/markets/sparklines",
+      MarketSparklinesResponseSchema,
+      withRequestSignal({ params: { symbols: symbols.join(",") } }, options)
     );
   }
 

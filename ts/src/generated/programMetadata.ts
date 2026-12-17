@@ -104,6 +104,8 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
       [[175, 228, 137, 18, 175, 70, 220, 165], "UpdateAuthorities"],
       [[11, 37, 221, 1, 205, 120, 25, 230], "InitializeArena"],
       [[155, 65, 162, 79, 211, 221, 197, 168], "RemoveEmptyArena"],
+      [[147, 23, 224, 148, 103, 183, 188, 216], "SizeUpArena"],
+      [[17, 183, 82, 210, 150, 114, 224, 108], "SizeDownArena"],
       [[60, 93, 51, 197, 182, 42, 170, 26], "RemoveOracle"],
       [[211, 56, 236, 97, 132, 106, 54, 156], "AcknowledgeRestart"],
       [[164, 64, 91, 210, 137, 189, 135, 38], "RemoveAllOracles"],
@@ -225,8 +227,8 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
       [8195, "ExchangeSpotCollateralDisabled", "Spot collateral is disabled"],
       [
         8197,
-        "ExchangeActiveTraderCapacityReached",
-        "Exchange has reached its maximum number of active traders",
+        "ExchangeGlobalTraderIndexFull",
+        "Global trader index has no free node; grow it with SizeUpArena",
       ],
       [8198, "ExchangeInvariantViolated", "Internal consistency check failed"],
       [
@@ -243,6 +245,11 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
         8201,
         "ExchangeVaultBalanceInsufficient",
         "Global vault balance cannot cover this withdrawal",
+      ],
+      [
+        8202,
+        "ExchangeActiveTraderBufferFull",
+        "Active trader buffer has no free node; grow it with SizeUpArena",
       ],
       [
         8449,
@@ -462,11 +469,6 @@ export const PROGRAMS: Readonly<Record<string, ProgramMetadata>> = {
         16406,
         "TraderAccountMapFull",
         "Trader account has no free entry for a new position or balance",
-      ],
-      [
-        16407,
-        "TraderActiveBufferFull",
-        "Active trader buffer has no free entry",
       ],
       [
         16408,
