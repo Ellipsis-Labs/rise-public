@@ -15,12 +15,17 @@ use crate::types::{AccountMeta, Instruction};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum TraderPreferenceToggleTarget {
     /// Permissionless sweeps of collateral from an isolated child trader back
     /// to its parent.
     CollateralSweep       = 0,
     /// Collateral swaps signed by the trader's position authority.
     PositionAuthoritySwap = 1,
+    /// Collateral inflows into the trader account from outside its authority.
+    /// Transfers between accounts under the same authority and liquidation
+    /// credits are not gated.
+    CollateralDeposit     = 2,
 }
 
 /// `set: true` enables the capability; `set: false` disables it.
