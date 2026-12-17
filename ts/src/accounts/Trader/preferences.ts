@@ -1,6 +1,7 @@
 export enum TraderPreferenceKind {
   DisableCollateralSweep = 0,
   DisablePositionAuthoritySwap = 1,
+  DisableCollateralDeposit = 2,
 }
 
 export const TRADER_PREFERENCE_DISABLE_COLLATERAL_SWEEP: number =
@@ -9,18 +10,24 @@ export const TRADER_PREFERENCE_DISABLE_COLLATERAL_SWEEP: number =
 export const TRADER_PREFERENCE_DISABLE_POSITION_AUTHORITY_SWAP: number =
   1 << TraderPreferenceKind.DisablePositionAuthoritySwap;
 
+export const TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT: number =
+  1 << TraderPreferenceKind.DisableCollateralDeposit;
+
 export const TRADER_PREFERENCE_VALID_MASK: number =
   TRADER_PREFERENCE_DISABLE_COLLATERAL_SWEEP |
-  TRADER_PREFERENCE_DISABLE_POSITION_AUTHORITY_SWAP;
+  TRADER_PREFERENCE_DISABLE_POSITION_AUTHORITY_SWAP |
+  TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT;
 
 export const ALL_TRADER_PREFERENCE_KINDS: readonly TraderPreferenceKind[] = [
   TraderPreferenceKind.DisableCollateralSweep,
   TraderPreferenceKind.DisablePositionAuthoritySwap,
+  TraderPreferenceKind.DisableCollateralDeposit,
 ] as const;
 
 export interface TraderPreferences {
   disableCollateralSweep: boolean;
   disablePositionAuthoritySwap: boolean;
+  disableCollateralDeposit: boolean;
 }
 
 export interface TraderPreferenceFlags {
@@ -39,6 +46,8 @@ export const traderPreferenceBit = (
       return TRADER_PREFERENCE_DISABLE_COLLATERAL_SWEEP;
     case TraderPreferenceKind.DisablePositionAuthoritySwap:
       return TRADER_PREFERENCE_DISABLE_POSITION_AUTHORITY_SWAP;
+    case TraderPreferenceKind.DisableCollateralDeposit:
+      return TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT;
   }
 };
 
@@ -50,6 +59,8 @@ export const traderPreferenceKey = (
       return "disableCollateralSweep";
     case TraderPreferenceKind.DisablePositionAuthoritySwap:
       return "disablePositionAuthoritySwap";
+    case TraderPreferenceKind.DisableCollateralDeposit:
+      return "disableCollateralDeposit";
   }
 };
 
@@ -61,6 +72,8 @@ export const decodeTraderPreferenceFlags = (
       (bits & TRADER_PREFERENCE_DISABLE_COLLATERAL_SWEEP) !== 0,
     disablePositionAuthoritySwap:
       (bits & TRADER_PREFERENCE_DISABLE_POSITION_AUTHORITY_SWAP) !== 0,
+    disableCollateralDeposit:
+      (bits & TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT) !== 0,
   };
   const enabled = ALL_TRADER_PREFERENCE_KINDS.filter(
     (preference) => (bits & traderPreferenceBit(preference)) !== 0
