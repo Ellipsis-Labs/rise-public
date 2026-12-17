@@ -62,6 +62,11 @@ Downstream matches need a wildcard arm. `ALL` is a `&'static [Self]`; use
 can then be added without changing the type of this constant. Unknown numeric
 discriminants still return a decoding error.
 
+Trader preference enums (`TraderPreferenceKind` and
+`TraderPreferenceToggleTarget`) are `#[non_exhaustive]` as of 0.22, and
+`ALL_TRADER_PREFERENCE_KINDS` is a `&'static [TraderPreferenceKind]`, so new
+preferences can be added the same way.
+
 ## Native SOL deposits
 
 `native_sol::create_deposit_native_sol_ixs(payer, trader_wallet, lamports, sync_params)`

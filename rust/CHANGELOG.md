@@ -3,6 +3,38 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each entry in this
 repo before merging.
 
+## v0.22.0 - 2026-12-17
+
+Source Phoenix commit: `51ff6924deb9b7faf82f97957201a1e605d5fc1a`
+
+### Summary
+
+- Adds a new trader preference, `DisableCollateralDeposit` (bit `1 << 2`). It lets a trader opt out of collateral inflows from outside its authority. Transfers between accounts under the same authority and liquidation credits are not gated.
+- `accounts` exposes the preference through new items:
+  - `TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT`
+  - `TraderPreferenceFlags::DISABLE_COLLATERAL_DEPOSIT`
+  - `TraderPreferenceFlags::disable_collateral_deposit()` and `set_disable_collateral_deposit()`
+  - `TraderPreferences::disable_collateral_deposit()`
+  - `disable_collateral_deposit()` on the borrowed trader header and trader
+  - a `disable_collateral_deposit` field on the owned `Trader`
+- The new bit is part of `TraderPreferenceFlags::VALID_MASK`, so it no longer counts as a reserved bit. The `disable_collateral_deposit` field is added to the `serde` output of `TraderHeader` and `TraderPreferenceFlags`. `Display` also prints `DISABLE_COLLATERAL_DEPOSIT`.
+- `ix` adds `TraderPreferenceToggleTarget::CollateralDeposit` (discriminant 2). You can send it through `update_trader_preference_bits` to toggle the new preference.
+- All Rise crates are bumped to 0.22.0.
+
+### Breaking Changes
+
+- `TraderPreferenceKind` and `TraderPreferenceToggleTarget` are now `#[non_exhaustive]`. Exhaustive `match` expressions on these enums must add a wildcard arm. The new variants (`DisableCollateralDeposit` and `CollateralDeposit`) also need handling wherever you match on them.
+- `ALL_TRADER_PREFERENCE_KINDS` changes from `[TraderPreferenceKind; 2]` to `&[TraderPreferenceKind]`. Code that relied on the array type, such as by-value iteration or a fixed length, must change. For example, use `.iter().copied()`.
+- `TraderPreferences::new` takes a third argument, `disable_collateral_deposit: bool`. Update every call site.
+- The owned `Trader` struct has a new public field, `disable_collateral_deposit`. Code that builds it with a struct literal must set the field.
+
+### Consumer Notes
+
+- Check your `match` arms and `TraderPreferences::new` calls first, since they fail at compile time. Then check anything that sizes or iterates over `ALL_TRADER_PREFERENCE_KINDS`.
+- Trader accounts with the new bit set are no longer reported as having reserved bits. Clients that treat any unknown bit as invalid should upgrade to 0.22 to read these accounts correctly.
+- The `serde` output of `TraderHeader` and `TraderPreferenceFlags` has an extra `disable_collateral_deposit` field. Strict schemas that reject unknown fields need updating.
+- Because the two preference enums are now `#[non_exhaustive]`, future preferences can be added without another breaking change. The `ix` README describes this.
+
 ## v0.21.2 - 2026-12-16
 
 Source Phoenix commit: `24b26639677cc64ae04b53f9c3252bf49636f29b`

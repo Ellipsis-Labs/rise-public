@@ -326,6 +326,14 @@ impl TraderHeader {
             .disable_position_authority_swap()
     }
 
+    /// Whether this trader opted out of collateral inflows from outside its
+    /// authority. Transfers between accounts under the same authority and
+    /// liquidation credits are not gated.
+    #[inline(always)]
+    pub const fn disable_collateral_deposit(&self) -> bool {
+        self.trader_preference_flags().disable_collateral_deposit()
+    }
+
     #[inline(always)]
     pub const fn position_authority(&self) -> &[u8; 32] {
         &self.position_authority
@@ -678,6 +686,12 @@ impl<'a> Trader<'a> {
         self.header.disable_position_authority_swap()
     }
 
+    /// See [`TraderHeader::disable_collateral_deposit`].
+    #[inline(always)]
+    pub const fn disable_collateral_deposit(&self) -> bool {
+        self.header.disable_collateral_deposit()
+    }
+
     #[inline(always)]
     pub const fn position_map_header(&self) -> &'a TraderPositionMapHeader {
         self.position_map_header
@@ -912,7 +926,7 @@ impl serde::Serialize for TraderHeader {
     where
         S: serde::Serializer,
     {
-        let mut state = serializer.serialize_struct("TraderHeader", 25)?;
+        let mut state = serializer.serialize_struct("TraderHeader", 26)?;
         state.serialize_field("sequence_number", &self.sequence_number())?;
         state.serialize_field("key", &pubkey_string(self.key()))?;
         state.serialize_field("authority", &pubkey_string(self.authority()))?;
@@ -928,6 +942,10 @@ impl serde::Serialize for TraderHeader {
         state.serialize_field(
             "disable_position_authority_swap",
             &self.disable_position_authority_swap(),
+        )?;
+        state.serialize_field(
+            "disable_collateral_deposit",
+            &self.disable_collateral_deposit(),
         )?;
         state.serialize_field(
             "position_authority",

@@ -14,14 +14,20 @@ pub const TRADER_PREFERENCE_DISABLE_COLLATERAL_SWEEP: u32 = 1 << 0;
 /// Disables `SwapNative` signed by this trader's position authority. The
 /// trader wallet itself is never gated.
 pub const TRADER_PREFERENCE_DISABLE_POSITION_AUTHORITY_SWAP: u32 = 1 << 1;
+/// Disables collateral inflows into this trader account from outside its
+/// authority. Transfers between accounts under the same authority and
+/// liquidation credits are not gated.
+pub const TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT: u32 = 1 << 2;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, BorshDeserialize, BorshSerialize)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum TraderPreferenceKind {
     DisableCollateralSweep       = 0,
     DisablePositionAuthoritySwap = 1,
+    DisableCollateralDeposit     = 2,
 }
 
 impl TraderPreferenceKind {
@@ -29,6 +35,7 @@ impl TraderPreferenceKind {
         match self {
             Self::DisableCollateralSweep => "disable_collateral_sweep",
             Self::DisablePositionAuthoritySwap => "disable_position_authority_swap",
+            Self::DisableCollateralDeposit => "disable_collateral_deposit",
         }
     }
 
@@ -40,6 +47,11 @@ impl TraderPreferenceKind {
             Self::DisablePositionAuthoritySwap => {
                 "Disable SwapNative signed by the position authority. The trader wallet is never \
                  gated."
+            }
+            Self::DisableCollateralDeposit => {
+                "Disable collateral inflows into this account from outside its authority. \
+                 Transfers between accounts under the same authority and liquidation credits are \
+                 not gated."
             }
         }
     }
@@ -55,9 +67,10 @@ impl Display for TraderPreferenceKind {
     }
 }
 
-pub const ALL_TRADER_PREFERENCE_KINDS: [TraderPreferenceKind; 2] = [
+pub const ALL_TRADER_PREFERENCE_KINDS: &[TraderPreferenceKind] = &[
     TraderPreferenceKind::DisableCollateralSweep,
     TraderPreferenceKind::DisablePositionAuthoritySwap,
+    TraderPreferenceKind::DisableCollateralDeposit,
 ];
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, BorshDeserialize, BorshSerialize)]
@@ -65,16 +78,19 @@ pub const ALL_TRADER_PREFERENCE_KINDS: [TraderPreferenceKind; 2] = [
 pub struct TraderPreferences {
     disable_collateral_sweep: bool,
     disable_position_authority_swap: bool,
+    disable_collateral_deposit: bool,
 }
 
 impl TraderPreferences {
     pub const fn new(
         disable_collateral_sweep: bool,
         disable_position_authority_swap: bool,
+        disable_collateral_deposit: bool,
     ) -> Self {
         Self {
             disable_collateral_sweep,
             disable_position_authority_swap,
+            disable_collateral_deposit,
         }
     }
 
@@ -84,6 +100,7 @@ impl TraderPreferences {
             TraderPreferenceKind::DisablePositionAuthoritySwap => {
                 self.disable_position_authority_swap
             }
+            TraderPreferenceKind::DisableCollateralDeposit => self.disable_collateral_deposit,
         }
     }
 
@@ -93,6 +110,10 @@ impl TraderPreferences {
 
     pub const fn disable_position_authority_swap(self) -> bool {
         self.disable_position_authority_swap
+    }
+
+    pub const fn disable_collateral_deposit(self) -> bool {
+        self.disable_collateral_deposit
     }
 }
 
@@ -121,12 +142,14 @@ pub struct TraderPreferenceFlags {
 }
 
 impl TraderPreferenceFlags {
+    pub const DISABLE_COLLATERAL_DEPOSIT: u32 = TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT;
     pub const DISABLE_COLLATERAL_SWEEP: u32 = TRADER_PREFERENCE_DISABLE_COLLATERAL_SWEEP;
     pub const DISABLE_POSITION_AUTHORITY_SWAP: u32 =
         TRADER_PREFERENCE_DISABLE_POSITION_AUTHORITY_SWAP;
     pub const RESERVED_MASK: u32 = !Self::VALID_MASK;
-    pub const VALID_MASK: u32 =
-        Self::DISABLE_COLLATERAL_SWEEP | Self::DISABLE_POSITION_AUTHORITY_SWAP;
+    pub const VALID_MASK: u32 = Self::DISABLE_COLLATERAL_SWEEP
+        | Self::DISABLE_POSITION_AUTHORITY_SWAP
+        | Self::DISABLE_COLLATERAL_DEPOSIT;
 
     pub const fn new(flags: u32) -> Self {
         Self { flags }
@@ -173,10 +196,15 @@ impl TraderPreferenceFlags {
         self.is_enabled(TraderPreferenceKind::DisablePositionAuthoritySwap)
     }
 
+    pub const fn disable_collateral_deposit(self) -> bool {
+        self.is_enabled(TraderPreferenceKind::DisableCollateralDeposit)
+    }
+
     pub const fn preferences(self) -> TraderPreferences {
         TraderPreferences::new(
             self.disable_collateral_sweep(),
             self.disable_position_authority_swap(),
+            self.disable_collateral_deposit(),
         )
     }
 
@@ -203,6 +231,14 @@ impl TraderPreferenceFlags {
             self.disable_preference(TraderPreferenceKind::DisablePositionAuthoritySwap);
         }
     }
+
+    pub fn set_disable_collateral_deposit(&mut self, disable_collateral_deposit: bool) {
+        if disable_collateral_deposit {
+            self.enable_preference(TraderPreferenceKind::DisableCollateralDeposit);
+        } else {
+            self.disable_preference(TraderPreferenceKind::DisableCollateralDeposit);
+        }
+    }
 }
 
 impl Debug for TraderPreferenceFlags {
@@ -216,7 +252,7 @@ impl Debug for TraderPreferenceFlags {
 
 impl Display for TraderPreferenceFlags {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        const PREFERENCES: [(&str, u32); 2] = [
+        const PREFERENCES: [(&str, u32); 3] = [
             (
                 "DISABLE_COLLATERAL_SWEEP",
                 TraderPreferenceFlags::DISABLE_COLLATERAL_SWEEP,
@@ -224,6 +260,10 @@ impl Display for TraderPreferenceFlags {
             (
                 "DISABLE_POSITION_AUTHORITY_SWAP",
                 TraderPreferenceFlags::DISABLE_POSITION_AUTHORITY_SWAP,
+            ),
+            (
+                "DISABLE_COLLATERAL_DEPOSIT",
+                TraderPreferenceFlags::DISABLE_COLLATERAL_DEPOSIT,
             ),
         ];
 
@@ -275,7 +315,7 @@ impl serde::Serialize for TraderPreferenceFlags {
     where
         S: serde::Serializer,
     {
-        let mut state = serializer.serialize_struct("TraderPreferenceFlags", 6)?;
+        let mut state = serializer.serialize_struct("TraderPreferenceFlags", 7)?;
         state.serialize_field("bits", &self.bits())?;
         state.serialize_field("reserved_bits", &self.reserved_bits())?;
         state.serialize_field("has_reserved_bits", &self.has_reserved_bits())?;
@@ -284,6 +324,10 @@ impl serde::Serialize for TraderPreferenceFlags {
         state.serialize_field(
             "disable_position_authority_swap",
             &self.disable_position_authority_swap(),
+        )?;
+        state.serialize_field(
+            "disable_collateral_deposit",
+            &self.disable_collateral_deposit(),
         )?;
         state.end()
     }
@@ -325,7 +369,7 @@ mod tests {
 
     #[test]
     fn all_preference_kinds_round_trip_through_the_flag_bits() {
-        for kind in ALL_TRADER_PREFERENCE_KINDS {
+        for kind in ALL_TRADER_PREFERENCE_KINDS.iter().copied() {
             let mut flags = TraderPreferenceFlags::default();
             assert!(!flags.is_enabled(kind));
 
