@@ -233,6 +233,17 @@ export {
 } from "../api/notifications/types";
 
 export {
+  type MarketSparklinesQuery,
+  MarketSparklinesQuerySchema,
+  type MarketSparklinePoint,
+  MarketSparklinePointSchema,
+  type MarketSparklineSeries,
+  MarketSparklineSeriesSchema,
+  type MarketSparklinesResponse,
+  MarketSparklinesResponseSchema,
+} from "@/api/markets/sparklines";
+
+export {
   type PriceData,
   PriceDataSchema,
   type OrderbookLevel,

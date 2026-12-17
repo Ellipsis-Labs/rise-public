@@ -3,6 +3,31 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.16.2 - 2026-12-16
+
+Source Phoenix commit: `24b26639677cc64ae04b53f9c3252bf49636f29b`
+
+### Summary
+
+- Added `getSparklines({ symbols }, { signal })` to the markets HTTP client (`client.api.markets()`). It calls `GET /v1/markets/sparklines` and returns the last 24 hours of mark prices in 30-minute intervals, with up to 48 points per market.
+- Added the exports `MarketSparklinesQuery`, `MarketSparklinePoint`, `MarketSparklineSeries` and `MarketSparklinesResponse`, plus a Zod schema for each.
+- Responses are validated for the fixed 24h/30m shape. Each series is `ok` (with points), `empty`, `unknown_market`, `stale` or `unavailable`. Unrecognized statuses decode as `unknown` with no points, so the other series stay usable.
+- Updated the generated Phoenix program metadata. It adds the `SizeUpArena` and `SizeDownArena` instructions and the `ExchangeActiveTraderBufferFull` (8202) error. The README documents the sparkline API.
+
+### Breaking Changes
+
+- Generated program error metadata changed:
+  - Code 8197 is now named `ExchangeGlobalTraderIndexFull` (was `ExchangeActiveTraderCapacityReached`), with a new message.
+  - Code 16407 (`TraderActiveBufferFull`) was removed. Active-trader-buffer-full failures now use `ExchangeActiveTraderBufferFull` (8202).
+  - Code that matches on these error names or codes needs updating.
+
+### Consumer Notes
+
+- `getSparklines` accepts 1–500 symbols per call. Duplicates count toward that limit. Symbols can't contain commas or NUL characters, and the query accepts no fields other than `symbols`.
+- The call throws before any request if the query is invalid. It also throws if the response has duplicate markets or malformed or out-of-window points.
+- Symbols are sent as one comma-separated `symbols` parameter. With long symbols, split large batches to stay under the gateway's URL length limit.
+- Check each series' `status` before drawing. Only `ok` entries carry points, as `[bucketStartMs, markClose]` pairs in Unix milliseconds. For other windows or finer detail, use `getCandlesV2`.
+
 ## v0.16.1 - 2026-12-14
 
 Source Phoenix commit: `5f0663d22bc072ff93c667d2658d7ede2c952f10`

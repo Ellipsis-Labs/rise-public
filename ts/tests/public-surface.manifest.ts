@@ -53,6 +53,7 @@ export const HTTP_RESOURCE_PRESENT_METHODS = {
     "getMarketStatsHistory",
     "getLatestMarketStats",
     "getLatestMarketsStats",
+    "getSparklines",
     "getNextCommodityMarketTransition",
     "getCommodityMarketCalendar",
     "getNextMarketCalendarTransition",
