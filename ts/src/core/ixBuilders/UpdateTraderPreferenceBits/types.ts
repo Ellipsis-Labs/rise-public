@@ -10,6 +10,7 @@ import type { AccountMeta } from "@solana/kit";
 export enum TraderPreferenceToggleTarget {
   CollateralSweep = 0,
   PositionAuthoritySwap = 1,
+  CollateralDeposit = 2,
 }
 
 /** `set: true` enables the capability and clears its preference bit. */

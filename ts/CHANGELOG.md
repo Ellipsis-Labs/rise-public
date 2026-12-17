@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.17.0 - 2026-12-17
+
+Source Phoenix commit: `51ff6924deb9b7faf82f97957201a1e605d5fc1a`
+
+### Summary
+
+- Trader accounts now expose a new `disableCollateralDeposit` preference. It is a boolean on `Trader`, on `Trader.preferences`, and on the decoded preference flags, so the decoder reports it for every Trader account.
+- Added `TraderPreferenceKind.DisableCollateralDeposit` (`2`) and the matching `TRADER_PREFERENCE_DISABLE_COLLATERAL_DEPOSIT` bit constant. The new bit is included in `TRADER_PREFERENCE_VALID_MASK` and `ALL_TRADER_PREFERENCE_KINDS`.
+- Added `TraderPreferenceToggleTarget.CollateralDeposit` (`2`) to the `UpdateTraderPreferenceBits` instruction builder. You can use it to toggle the new preference.
+- The package version moves from `0.16.2` to `0.17.0`.
+
+### Breaking Changes
+
+- `Trader` and `TraderPreferences` have a new required `disableCollateralDeposit: boolean` field. Code that constructs these objects by hand, such as test fixtures or mocks, will no longer compile until the field is added.
+- `TraderPreferenceKind` and `TraderPreferenceToggleTarget` each gain a variant. Exhaustive `switch` statements over either enum, and any `Record<TraderPreferenceKind, …>` mapping, need a new case or key.
+- `TRADER_PREFERENCE_VALID_MASK` is wider. Any bit `1 << 2` that was previously treated as reserved is now a known preference. Code that checks for reserved bits will behave differently on accounts that have it set.
+
+### Consumer Notes
+
+- Read `trader.disableCollateralDeposit` or `trader.preferences.disableCollateralDeposit` to see whether a trader has deposits disabled. Check it before building deposit transactions, because a trader who has disabled deposits will reject them.
+- To change the setting, pass `TraderPreferenceToggleTarget.CollateralDeposit` to the `UpdateTraderPreferenceBits` builder. As with the other targets, `set: true` enables the capability and clears the preference bit.
+- Existing accounts decode with `disableCollateralDeposit: false`, matching the updated fixtures.
+
 ## v0.16.2 - 2026-12-16
 
 Source Phoenix commit: `24b26639677cc64ae04b53f9c3252bf49636f29b`
