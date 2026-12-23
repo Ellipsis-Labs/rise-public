@@ -105,10 +105,10 @@ const buildSubaccountInputsWithDraftLimitOrder = (
 };
 
 /**
- * Draft order sizing only needs the initial-margin delta, so market drafts
- * intentionally project a base-lot delta without modeling realized PnL,
- * funding settlement, or virtual quote changes. Use the action simulator for
- * full post-fill account-state projections.
+ * Draft order sizing only needs the initial-margin and fill-loss deltas, so
+ * market drafts intentionally project a base-lot delta without modeling
+ * realized PnL, funding settlement, or virtual quote changes. Use the action
+ * simulator for full post-fill account-state projections.
  */
 const buildSubaccountInputsWithDraftMarketFill = (
   subaccount: SubaccountMarginInputs,
@@ -165,17 +165,24 @@ const positiveDelta = (postValue: bigint, preValue: bigint): bigint => {
   return delta > 0n ? delta : 0n;
 };
 
+const fillLoss = (result: SubaccountMarginResult): bigint =>
+  toBigInt(result.margin.fillLossQuoteLots);
+
+// Effective collateral is net of fill loss, so an order also uses the fill
+// loss it adds.
 const buildInitialMarginDeltaResult = (
   preOrderMargin: SubaccountMarginResult,
   postOrderMargin: SubaccountMarginResult
 ): DraftOrderMarginRequirementResult => {
   const protocolMargin = positiveDelta(
-    toBigInt(postOrderMargin.margin.initialMarginQuoteLots),
-    toBigInt(preOrderMargin.margin.initialMarginQuoteLots)
+    toBigInt(postOrderMargin.margin.initialMarginQuoteLots) +
+      fillLoss(postOrderMargin),
+    toBigInt(preOrderMargin.margin.initialMarginQuoteLots) +
+      fillLoss(preOrderMargin)
   );
   const adjustedMargin = positiveDelta(
-    displayInitialMargin(postOrderMargin),
-    displayInitialMargin(preOrderMargin)
+    displayInitialMargin(postOrderMargin) + fillLoss(postOrderMargin),
+    displayInitialMargin(preOrderMargin) + fillLoss(preOrderMargin)
   );
   return buildDraftOrderMarginRequirementResult(
     protocolMargin,
@@ -241,8 +248,8 @@ const buildDraftOrderMarginRequirementResult = (
 };
 
 /**
- * Computes the incremental initial margin a draft order would require, from
- * already-built margin inputs.
+ * Computes the incremental initial margin plus fill loss a draft order would
+ * require, from already-built margin inputs.
  *
  * `marginRequirementQuoteLots` already incorporates the order-leverage
  * adjustment whenever `options.orderLeverageLimitsBySymbol` changes the
@@ -264,7 +271,7 @@ export const computeDraftOrderMarginRequirementFromInputs = (params: {
 
   // Keep this path separate from simulateMarginFromInputs: the simulator models
   // instruction-like state changes, while draft order sizing needs the display
-  // initial-margin delta under optional order-leverage limits.
+  // initial-margin and fill-loss delta under optional order-leverage limits.
   const preOrderMargin = computeSubaccountMarginFromInputs(
     params.subaccount,
     markets,

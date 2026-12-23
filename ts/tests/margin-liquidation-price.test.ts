@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildLimitOrderMarginStateFromOrders,
   calculateLiquidationPriceUsd,
   computeMarketLiquidationPriceFromMargin,
   computeSubaccountLiquidationPricesFromMargin,
   computeSubaccountLiquidationPricesFromInputs,
   createMarginCalculator,
   simulatePositionFillFromInputs,
+  type LimitOrderMarginInput,
   type MarketParams,
   type MarginPositionState,
   type SubaccountMarginInputs,
@@ -384,19 +386,63 @@ describe("margin liquidation price", () => {
     ).toThrow(/Portfolio maintenance margin underflow for symbol SOL-PERP/);
   });
 
-  it("uses current-mark limit-order fill-loss sentinels for same-market liquidation", () => {
-    const calculator = createMarginCalculator([market("SOL-PERP", 1, 100, 50)]);
+  it.each([
+    // Below the bid, equity is 2P - 1 - bid against maintenance of 0.015P.
+    { units: 1, limit: 100, price: 50.8816, ticks: "508816" },
+    { units: 1, limit: 101, price: 51.3853, ticks: "513853" },
+    // Above the ask, short equity is 300 - 2P.
+    { units: -1, limit: 101, price: 148.8834, ticks: "1488834" },
+  ])(
+    "reprices fill loss for $units SOL with a resting order at $limit",
+    ({ units, limit, price, ticks }) => {
+      const calculator = createMarginCalculator([
+        market("SOL-PERP", 1, 100, 50),
+      ]);
+      const limitOrders: LimitOrderMarginInput[] = [
+        {
+          orderSequenceNumber: "1",
+          side: units > 0 ? "bid" : "ask",
+          priceTicks: priceTicks(limit),
+          sizeRemainingLots: "100",
+          initialSizeLots: "100",
+          reduceOnly: false,
+        },
+      ];
+      const sol = position("SOL-PERP", units, -100 * units);
+      const limitOrderMargin = buildLimitOrderMarginStateFromOrders(
+        limitOrders,
+        BigInt(sol.position.basePositionLots)
+      );
+      for (const orders of [{ limitOrders }, { limitOrderMargin }]) {
+        const result = calculator.computeSubaccountLiquidationPricesFromInputs({
+          subaccountIndex: 0,
+          collateralBalanceQuoteLots: quoteLots(99),
+          markets: [{ ...sol, ...orders }],
+        });
+        const liquidation = findPosition(result, "SOL-PERP");
+        expect(liquidation?.liquidationPriceUsd).toBeCloseTo(price, 8);
+        expect(liquidation?.liquidationPriceTicks).toBe(ticks);
+      }
+    }
+  );
+
+  it("keeps another market's fill loss in effective collateral", () => {
+    const calculator = createMarginCalculator([
+      market("SOL-PERP", 1, 100, 10),
+      market("ETH-PERP", 2, 100, 10, "10000"),
+    ]);
     const result = calculator.computeSubaccountLiquidationPricesFromInputs({
       subaccountIndex: 0,
-      collateralBalanceQuoteLots: quoteLots(99),
+      collateralBalanceQuoteLots: quoteLots(39),
       markets: [
+        position("SOL-PERP", 1, -100),
         {
-          ...position("SOL-PERP", 1, -100),
+          symbol: "ETH-PERP",
           limitOrders: [
             {
               orderSequenceNumber: "1",
               side: "bid",
-              priceTicks: priceTicks(100),
+              priceTicks: priceTicks(110),
               sizeRemainingLots: "100",
               initialSizeLots: "100",
               reduceOnly: false,
@@ -406,9 +452,11 @@ describe("margin liquidation price", () => {
       ],
     });
 
-    const sol = findPosition(result, "SOL-PERP");
-    expect(sol?.liquidationPriceUsd).toBeCloseTo(1.0152, 8);
-    expect(sol?.liquidationPriceTicks).toBe("10152");
+    // The ETH bid at 110 loses 10 USDC. At SOL price P, EC is P - 71 against
+    // 0.05 P + 5 of maintenance, so the account is liquidatable below 80.
+    expect(findPosition(result, "SOL-PERP")?.liquidationPriceTicks).toBe(
+      "799999"
+    );
   });
 
   it("handles negative base-lot decimals when same-market limit orders affect liquidation", () => {
@@ -450,11 +498,12 @@ describe("margin liquidation price", () => {
 
     const xau = findPosition(result, "XAU-PERP");
     expect(xau?.basePositionUnits).toBe(100);
-    expect(xau?.liquidationPriceUsd).toBeCloseTo(88.88, 8);
-    expect(xau?.liquidationPriceTicks).toBe("8888");
+    // Each lot is 100 units. Below $100, equity is 200P - 18,000 against 10P.
+    expect(xau?.liquidationPriceUsd).toBeCloseTo(94.73, 8);
+    expect(xau?.liquidationPriceTicks).toBe("9473");
   });
 
-  it("matches provided HYPE liquidation price with target and other-market orders", () => {
+  it("reprices the HYPE bid while keeping ZEC maintenance fixed", () => {
     const calculator = createMarginCalculator([
       snapshotMarket("HYPE", 4, 71.9, "4000000"),
       snapshotMarket("ZEC", 10, 506.16, "1250657"),
@@ -509,8 +558,10 @@ describe("margin liquidation price", () => {
     });
 
     const hype = findPosition(result, "HYPE");
-    expect(hype?.liquidationPriceUsd).toBeCloseTo(41.395, 8);
-    expect(hype?.liquidationPriceTicks).toBe("41395");
+    // The 1,500-lot bid loses 15,000 quote lots per tick below 70,400.
+    // ZEC adds 523,875,600 quote lots of maintenance.
+    expect(hype?.liquidationPriceUsd).toBeCloseTo(44.669, 8);
+    expect(hype?.liquidationPriceTicks).toBe("44669");
   });
 
   it("matches Hawkeye for a ZEC long with passive same-market bids", () => {
@@ -612,8 +663,9 @@ describe("margin liquidation price", () => {
     });
 
     const zec = findPosition(result, "ZEC");
-    expect(zec?.liquidationPriceUsd).toBeCloseTo(230.67, 8);
-    expect(zec?.liquidationPriceTicks).toBe("23067");
+    // All 5,545 bid lots reserve fill loss at the best bid of 44,485 ticks.
+    expect(zec?.liquidationPriceUsd).toBeCloseTo(408.12, 8);
+    expect(zec?.liquidationPriceTicks).toBe("40812");
   });
 
   it("returns null for invalid and non-actionable solver inputs by default", () => {

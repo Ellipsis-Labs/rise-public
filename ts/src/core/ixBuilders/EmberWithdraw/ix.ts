@@ -17,7 +17,10 @@ import type {
 /**
  * Build Ember Withdraw instruction
  * This creates the instruction that withdraws Phoenix tokens from the Ember program
- * and receives USDC in return
+ * and receives USDC in return.
+ *
+ * Input and output are named as in a deposit: USDC is the input and Phoenix
+ * tokens are the output, so a withdrawal pays into the input token account.
  */
 export const buildEmberWithdrawIx = (
   params: EmberWithdrawParams
@@ -29,10 +32,10 @@ export const buildEmberWithdrawIx = (
   // Account order matches the Rust implementation:
   // 1. owner (signer, readonly)
   // 2. state (readonly)
-  // 3. input_mint (readonly) - Phoenix token
-  // 4. output_mint (writable) - USDC
-  // 5. input_token_account (writable) - Phoenix ATA
-  // 6. output_token_account (writable) - USDC ATA
+  // 3. input_mint (readonly) - USDC
+  // 4. output_mint (writable) - Phoenix token
+  // 5. input_token_account (writable) - USDC ATA
+  // 6. output_token_account (writable) - Phoenix ATA
   // 7. vault (writable)
   // 8. spl_token (readonly)
   const accounts: EmberWithdrawAccounts = [
@@ -75,7 +78,7 @@ const validate = (params: EmberWithdrawParams) => {
   if (!params.emberVault) {
     throw new Error("Ember vault address is required");
   }
-  if (params.amount && params.amount <= 0n) {
+  if (params.amount != null && params.amount <= 0n) {
     throw new Error("Amount must be greater than 0");
   }
 };

@@ -83,6 +83,7 @@ export const MARKET_EVENT_TYPES = [
   "TraderPreferenceBitsUpdated",
   "LiquidationWithFee",
   "MarketInitialized",
+  "EscrowCapacityIncreased",
 ] as const;
 
 export type MarketEventType = (typeof MARKET_EVENT_TYPES)[number];
@@ -173,6 +174,7 @@ export const MARKET_EVENT_LENGTH_BOUNDS: Readonly<
   TraderPreferenceBitsUpdated: [73, 73],
   LiquidationWithFee: [129, 161],
   MarketInitialized: [33, 33],
+  EscrowCapacityIncreased: [81, 81],
 };
 
 export interface DecodedOrderFilledEvent {

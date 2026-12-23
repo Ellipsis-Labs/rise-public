@@ -312,6 +312,10 @@ export {
   type RegisterTraderParams,
 } from "../core/ixBuilders/RegisterTrader";
 export {
+  buildReallocEscrowIx,
+  type ReallocEscrowParams,
+} from "../core/ixBuilders/ReallocEscrow";
+export {
   buildReallocTraderIx,
   type ReallocTraderParams,
 } from "../core/ixBuilders/ReallocTrader";

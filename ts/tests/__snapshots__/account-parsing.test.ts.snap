@@ -6200,6 +6200,7 @@ exports[`raw account parsing > decodes Trader fixtures 1`] = `
     0,
     0,
   ],
+  "disableCollateralDeposit": false,
   "disableCollateralSweep": false,
   "disablePositionAuthoritySwap": false,
   "fundingKey": "FuWL4WbMMA9Einm1tRLcmqKysEYShuL8VjfDvWM6M2bP",
@@ -6228,6 +6229,7 @@ exports[`raw account parsing > decodes Trader fixtures 1`] = `
     "len": "1",
   },
   "preferences": {
+    "disableCollateralDeposit": false,
     "disableCollateralSweep": false,
     "disablePositionAuthoritySwap": false,
   },
@@ -6250,6 +6252,7 @@ exports[`raw account parsing > decodes Trader fixtures 1`] = `
     "enabled": [],
     "hasReservedBits": false,
     "preferences": {
+      "disableCollateralDeposit": false,
       "disableCollateralSweep": false,
       "disablePositionAuthoritySwap": false,
     },

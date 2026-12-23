@@ -3,6 +3,29 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.17.2 - 2026-12-23
+
+Source Phoenix commit: `8744afb44174b337120813d09b22d0b21390348c`
+
+### Summary
+
+- **Resting order fill loss:** Margin results now report it separately as `fillLossQuoteLots`, both per market and in totals. It is no longer part of initial or limit order margin. It now reduces effective collateral and is included in withdrawal limits, collateral swap checks, draft order requirements and liquidation prices.
+- **Escrow and trader preferences:** Added `buildReallocEscrowIx`, which makes room for an escrow request when needed. Added the `DisableCollateralDeposit` preference and its `CollateralDeposit` toggle target. Program metadata and LiteSVM events cover the new instruction, error and `EscrowCapacityIncreased` event.
+- **Trader state reliability:** Improved ordering and gap recovery for stale snapshots, out-of-order deltas and reconnects. Status now exposes `hasPendingDeltas` while updates are waiting on a sequence gap.
+
+### Breaking Changes
+
+- **Margin values and types:** `MarginTotals` and `MarketMarginResult` require `fillLossQuoteLots`, and projected liquidation inputs require `portfolioFillLossQuoteLots` and `targetFillLossQuoteLots`. Update any code that constructs these objects or assumes initial margin includes fill loss. `effectiveCollateralForWithdrawals` does not subtract fill loss.
+- **Trader preferences and events:** `Trader` and `TraderPreferences` now require `disableCollateralDeposit`. Exhaustive handling of preference kinds, toggle targets or market event types must include the new members.
+- **Ember withdrawals:** An amount of `0n` is now rejected. Previously it was encoded as a full withdrawal, so pass `null` to withdraw the full balance.
+- **Custom trader state streams:** Each connection must provide a snapshot before its delta state can be applied. Stale snapshots are ignored.
+- **LiteSVM:** The optional `litesvm` peer dependency now requires `^1.6.4`.
+
+### Consumer Notes
+
+- Liquidation prices and draft order margin requirements can differ from previous releases for accounts with orders priced through the mark.
+- For Ember withdrawal instructions, the input mint and token account refer to USDC, and the output mint and token account refer to Phoenix tokens. The documentation previously described them the other way around.
+
 ## v0.16.2 - 2026-12-16
 
 Source Phoenix commit: `24b26639677cc64ae04b53f9c3252bf49636f29b`

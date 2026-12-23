@@ -1,6 +1,6 @@
 {
   "name": "@ellipsis-labs/rise",
-  "version": "0.16.2",
+  "version": "0.17.2",
   "packageManager": "bun@1.4.4",
   "repository": {
     "type": "git",
@@ -75,7 +75,7 @@
     "zustand": "^5.0.12"
   },
   "peerDependencies": {
-    "litesvm": "^1.4.0"
+    "litesvm": "^1.6.4"
   },
   "peerDependenciesMeta": {
     "litesvm": {
@@ -104,7 +104,7 @@
     "@typescript-eslint/parser": "^8.56.1",
     "eslint": "^10.0.2",
     "eslint-plugin-unused-imports": "^4.4.1",
-    "litesvm": "1.4.1",
+    "litesvm": "1.6.4",
     "madge": "^8.0.0",
     "prettier": "3.9.10",
     "ts-semver-checks": "0.9.0",

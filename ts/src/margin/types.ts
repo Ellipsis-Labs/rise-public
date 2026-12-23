@@ -224,7 +224,7 @@ export interface MarginTotals {
   /**
    * Maximum quote collateral withdrawable, mirroring the on-chain
    * get_max_quote_withdrawable_amount: the tighter of
-   * effectiveCollateralForWithdrawals + spotCollateralDiscounted -
+   * effectiveCollateralForWithdrawals + spotCollateralDiscounted - fillLoss -
    * initialMarginForWithdrawals (spot backs the margin) and the positive part
    * of effectiveCollateralForWithdrawals (spot is never paid out as quote),
    * minus the locked deposit remaining once unsettled funding settles (each
@@ -245,6 +245,9 @@ export interface MarginTotals {
   backstopMarginQuoteLots: string;
   highRiskMarginQuoteLots: string;
   limitOrderMarginQuoteLots: string;
+  /** Loss if resting orders fill at limit prices worse than mark. Effective
+   * collateral is net of it. */
+  fillLossQuoteLots: string;
   unrealizedPnlQuoteLots: string;
   discountedUnrealizedPnlQuoteLots: string;
   discountedPnlForWithdrawalsQuoteLots: string;
@@ -280,6 +283,9 @@ export interface MarketMarginResult {
   backstopMarginQuoteLots: string;
   highRiskMarginQuoteLots: string;
   limitOrderMarginQuoteLots: string;
+  /** Loss if this market's resting orders fill at limit prices worse than
+   * mark. Effective collateral is net of it. */
+  fillLossQuoteLots: string;
   positionValueQuoteLots: string;
   unsettledFundingQuoteLots: string;
   accumulatedFundingQuoteLots: string;
@@ -296,8 +302,7 @@ export interface OrderMarginResult {
   isStopLoss: boolean;
   isStopLossDirection: boolean;
   /**
-   * Standalone exposure estimate; excludes other orders and adverse fill loss.
-   * Not additive.
+   * Standalone exposure estimate; excludes other orders. Not additive.
    */
   marginRequirementQuoteLots: string;
   /**

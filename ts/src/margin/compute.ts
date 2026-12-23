@@ -224,6 +224,7 @@ export const computeSubaccountMarginFromInputs = (
   let totalBackstopMargin = 0n;
   let totalHighRiskMargin = 0n;
   let totalLimitOrderMargin = 0n;
+  let totalFillLoss = 0n;
   let totalUnrealizedPnl = 0n;
   let totalDiscountedUnrealizedPnl = 0n;
   let totalDiscountedPnlForWithdrawals = 0n;
@@ -269,6 +270,7 @@ export const computeSubaccountMarginFromInputs = (
     totalBackstopMargin += result.margin.backstopMargin;
     totalHighRiskMargin += result.margin.highRiskMargin;
     totalLimitOrderMargin += result.margin.limitOrderMargin;
+    totalFillLoss += result.margin.fillLoss;
     totalUnrealizedPnl += result.margin.unrealizedPnl;
     totalDiscountedUnrealizedPnl += result.margin.discountedUnrealizedPnl;
     totalDiscountedPnlForWithdrawals +=
@@ -318,18 +320,20 @@ export const computeSubaccountMarginFromInputs = (
   const effectiveCollateral =
     collateralBalance +
     totalDiscountedUnrealizedPnl +
-    totalUnsettledFunding +
+    totalUnsettledFunding -
+    totalFillLoss +
     totalSpotDiscounted;
   const effectiveCollateralForWithdrawals =
     collateralBalance +
     totalDiscountedPnlForWithdrawals +
     totalUnsettledFunding;
-  // Mirrors the on-chain get_max_quote_withdrawable_amount: spot backs the
-  // withdrawal margin bound, but the payout is capped at the positive
-  // quote-side collateral because spot is never paid out as quote.
+  // Mirrors the on-chain get_max_quote_withdrawable_amount: spot and fill loss
+  // count in the withdrawal margin bound, but the payout is capped at the
+  // positive quote-side collateral because spot is never paid out as quote.
   const withdrawalMarginBound =
     effectiveCollateralForWithdrawals +
     totalSpotDiscounted -
+    totalFillLoss -
     totalInitialMarginForWithdrawals;
   const withdrawalPayoutBound =
     effectiveCollateralForWithdrawals > 0n
@@ -386,6 +390,7 @@ export const computeSubaccountMarginFromInputs = (
     backstopMarginQuoteLots: totalBackstopMargin.toString(),
     highRiskMarginQuoteLots: totalHighRiskMargin.toString(),
     limitOrderMarginQuoteLots: totalLimitOrderMargin.toString(),
+    fillLossQuoteLots: totalFillLoss.toString(),
     unrealizedPnlQuoteLots: totalUnrealizedPnl.toString(),
     discountedUnrealizedPnlQuoteLots: totalDiscountedUnrealizedPnl.toString(),
     discountedPnlForWithdrawalsQuoteLots:
@@ -2248,6 +2253,7 @@ const computeMarketMarginFromInputs = (
     highRiskMargin: bigint;
     cancelMargin: bigint;
     limitOrderMargin: bigint;
+    fillLoss: bigint;
     unrealizedPnl: bigint;
     discountedUnrealizedPnl: bigint;
     discountedPnlForWithdrawals: bigint;
@@ -2310,23 +2316,26 @@ const computeMarketMarginFromInputs = (
     options
   );
 
-  // Reduce-only orders still rest on the book, so the fill-loss reserve is
-  // computed over the total base lots on each side, using the best resting price.
-  const fillLossInputs: FillLossInputs = limitOrderState
-    ? {
-        totalBidBaseLots: totalBid,
-        totalAskBaseLots: totalAsk,
-        highestBid: toBigInt(limitOrderState.highestBid),
-        lowestAsk: toBigInt(limitOrderState.lowestAsk),
-        tickSize: marketParams.tickSize,
-      }
-    : {
-        totalBidBaseLots: 0n,
-        totalAskBaseLots: 0n,
-        highestBid: 0n,
-        lowestAsk: 0n,
-        tickSize: marketParams.tickSize,
-      };
+  // Reduce-only orders still rest on the book, so fill loss counts the total
+  // base lots on each side at the best resting price.
+  const fillLoss = limitOrderState
+    ? maxBigInt(
+        limitOrderFillLoss(
+          "bid",
+          totalBid,
+          toBigInt(limitOrderState.highestBid),
+          assetUnitPrice,
+          marketParams.tickSize
+        ),
+        limitOrderFillLoss(
+          "ask",
+          totalAsk,
+          toBigInt(limitOrderState.lowestAsk),
+          assetUnitPrice,
+          marketParams.tickSize
+        )
+      )
+    : 0n;
 
   const bounds =
     options?.tradingMarketSymbol === input.symbol &&
@@ -2341,7 +2350,6 @@ const computeMarketMarginFromInputs = (
     assetUnitPrice,
     leverageTiers,
     false,
-    fillLossInputs,
     undefined,
     bounds
   );
@@ -2356,7 +2364,6 @@ const computeMarketMarginFromInputs = (
           assetUnitPrice,
           leverageTiers,
           false,
-          fillLossInputs,
           scaledOrderLeverageLimit,
           bounds
         );
@@ -2376,8 +2383,7 @@ const computeMarketMarginFromInputs = (
     totalAsk,
     assetUnitPrice,
     leverageTiers,
-    true,
-    fillLossInputs
+    true
   );
 
   const limitOrderMargin = maxBigInt(
@@ -2442,6 +2448,7 @@ const computeMarketMarginFromInputs = (
     backstopMarginQuoteLots: backstopMargin.toString(),
     highRiskMarginQuoteLots: highRiskMargin.toString(),
     limitOrderMarginQuoteLots: limitOrderMargin.toString(),
+    fillLossQuoteLots: fillLoss.toString(),
     positionValueQuoteLots: positionValue.toString(),
     unsettledFundingQuoteLots: unsettledFunding.toString(),
     accumulatedFundingQuoteLots: accumulatedFunding.toString(),
@@ -2460,6 +2467,7 @@ const computeMarketMarginFromInputs = (
       highRiskMargin,
       cancelMargin,
       limitOrderMargin,
+      fillLoss,
       unrealizedPnl,
       discountedUnrealizedPnl,
       discountedPnlForWithdrawals,
@@ -2471,24 +2479,10 @@ const computeMarketMarginFromInputs = (
 };
 
 /**
- * Inputs for the adverse-fill-loss reserve. `totalBid/AskBaseLots` include
- * reduce-only orders (they still rest on the book); the tick prices are the best
- * resting price on each side (0 when there are no orders that side).
- */
-interface FillLossInputs {
-  totalBidBaseLots: bigint;
-  totalAskBaseLots: bigint;
-  highestBid: bigint;
-  lowestAsk: bigint;
-  tickSize: bigint;
-}
-
-/**
- * Reserve for the immediate mark-to-market loss if resting orders on `side` were
- * to fill at their limit price. A resting bid above mark (or ask below mark)
- * fills in-the-money for the counterparty, so reserve `size * |limitPrice -
- * markPrice|`. Orders resting on the passive side of mark contribute nothing.
- * Mirrors `limit_order_fill_loss` in program-core/exchange/src/margin.rs.
+ * Loss if resting orders on `side` fill at their limit price: `size *
+ * |limitPrice - markPrice|` for a bid above mark or an ask below it, and zero
+ * on the passive side of mark. `limitPriceTicks` is 0 when the side has no
+ * orders. Mirrors `limit_order_fill_loss` in program-core/exchange/src/margin.rs.
  */
 const limitOrderFillLoss = (
   side: "bid" | "ask",
@@ -2523,19 +2517,10 @@ const initialMarginForAsset = (
   assetUnitPrice: bigint,
   tiers: LeverageTier[],
   bypassRiskFactor: boolean,
-  fillLoss?: FillLossInputs,
   scaledOrderLeverageLimit?: bigint,
   bounds?: { maxLong: bigint; maxShort: bigint }
 ): bigint => {
-  const totalBidAll = fillLoss?.totalBidBaseLots ?? 0n;
-  const totalAskAll = fillLoss?.totalAskBaseLots ?? 0n;
-  if (
-    position === 0n &&
-    totalBid === 0n &&
-    totalAsk === 0n &&
-    totalBidAll === 0n &&
-    totalAskAll === 0n
-  ) {
+  if (position === 0n && totalBid === 0n && totalAsk === 0n) {
     return 0n;
   }
 
@@ -2598,30 +2583,6 @@ const initialMarginForAsset = (
     );
   } else {
     collateralRequired += maxBigInt(marginBid, marginAsk);
-  }
-
-  if (fillLoss) {
-    const bidFillLoss =
-      totalBidAll > 0n
-        ? limitOrderFillLoss(
-            "bid",
-            totalBidAll,
-            fillLoss.highestBid,
-            assetUnitPrice,
-            fillLoss.tickSize
-          )
-        : 0n;
-    const askFillLoss =
-      totalAskAll > 0n
-        ? limitOrderFillLoss(
-            "ask",
-            totalAskAll,
-            fillLoss.lowestAsk,
-            assetUnitPrice,
-            fillLoss.tickSize
-          )
-        : 0n;
-    collateralRequired += maxBigInt(bidFillLoss, askFillLoss);
   }
 
   return collateralRequired;
