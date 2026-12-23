@@ -3205,11 +3205,13 @@
       "hasReservedBits": false,
       "enabled": [],
       "preferences": {
+        "disableCollateralDeposit": false,
         "disableCollateralSweep": false,
         "disablePositionAuthoritySwap": false
       }
     },
     "preferences": {
+      "disableCollateralDeposit": false,
       "disableCollateralSweep": false,
       "disablePositionAuthoritySwap": false
     },
@@ -3247,6 +3249,7 @@
     "traderPdaIndex": 0,
     "traderSubaccountIndex": 0,
     "disablePositionAuthoritySwap": false,
+    "disableCollateralDeposit": false,
     "nativeSolCollateral": "0",
     "spotCollaterals": [],
     "lockedDeposit": null

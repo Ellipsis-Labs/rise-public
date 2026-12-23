@@ -275,6 +275,7 @@ export const maxWithdrawableSpotCollateralFromMargin = (
   const otherEffectiveCollateral =
     BigInt(margin.effectiveCollateralForWithdrawalsQuoteLots) +
     BigInt(margin.spotCollateralDiscountedQuoteLots ?? "0") -
+    BigInt(margin.fillLossQuoteLots) -
     BigInt(spot.discountedQuoteLots) -
     withdrawalFeeQuoteLots;
   return maxWithdrawableSpotCollateral(

@@ -101,6 +101,8 @@ export interface TraderStateStatus {
   isConnected: boolean;
   isLoading: boolean;
   error: Error | null;
+  /** True while out-of-order deltas are buffered behind a sequence gap. */
+  hasPendingDeltas?: boolean;
 }
 
 export interface PhoenixTraderStateStoreState {

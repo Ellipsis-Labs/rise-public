@@ -20,6 +20,7 @@ export interface Trader {
   preferences: TraderPreferences;
   disableCollateralSweep: boolean;
   disablePositionAuthoritySwap: boolean;
+  disableCollateralDeposit: boolean;
   positionAuthority: Authority;
   numMarketsWithSplines: number;
   traderPdaIndex: number;

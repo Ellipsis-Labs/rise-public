@@ -42,12 +42,14 @@ import type {
   TraderStateSubaccountSnapshotState,
   TraderStateSubaccountState,
 } from "./types";
+import {
+  TraderStateOrdering,
+  type SubaccountDeltaApplication,
+  type TraderStateCursor,
+} from "./ordering";
 
 const DEFAULT_RESYNC_BACKOFF_MS = 1_000;
 const HISTORY_LIMIT = 1_000;
-// Out-of-order deltas held per subaccount while waiting for a missing
-// sequence. Exceeding it restarts the subscription for a fresh baseline.
-const MAX_PENDING_DELTAS_PER_SUBACCOUNT = 64;
 
 const EMPTY_MESSAGE_META: TraderStateMessageMeta = {
   lastMessageAtMs: null,
@@ -70,6 +72,7 @@ const EMPTY_STATUS: TraderStateStatus = {
   isConnected: false,
   isLoading: false,
   error: null,
+  hasPendingDeltas: false,
 };
 
 const orderBucketOrdersCache = new WeakMap<
@@ -84,7 +87,8 @@ const sameTraderStateStatus = (
   left.health === right.health &&
   left.isConnected === right.isConnected &&
   left.isLoading === right.isLoading &&
-  left.error === right.error;
+  left.error === right.error &&
+  left.hasPendingDeltas === right.hasPendingDeltas;
 
 const normalizeTraderPdaIndex = (traderPdaIndex: number | undefined) =>
   Number.isFinite(traderPdaIndex)
@@ -732,11 +736,9 @@ const buildStateFromSnapshotMessage = (
   message: TraderStateServerMessage,
   now: number,
   health: TraderStateHealth,
-  previousState: PhoenixTraderStateStoreState,
-  preserveSubaccount?: (
-    subaccountIndex: number,
-    incomingSequence: number
-  ) => boolean
+  isConnected: boolean,
+  hasPendingDeltas: boolean,
+  previousState: PhoenixTraderStateStoreState
 ): PhoenixTraderStateStoreState => {
   const subaccountsByIndex: Record<number, TraderStateSubaccountState> = {};
   const computedSubaccountIndices = sortedSubaccountIndices(
@@ -756,13 +758,6 @@ const buildStateFromSnapshotMessage = (
     const previousSubaccount = sameTrader
       ? previousState.subaccountsByIndex[subaccount.subaccountIndex]
       : undefined;
-    if (
-      previousSubaccount &&
-      preserveSubaccount?.(subaccount.subaccountIndex, subaccount.sequence)
-    ) {
-      subaccountsByIndex[subaccount.subaccountIndex] = previousSubaccount;
-      continue;
-    }
     const snapshot: TraderStateSubaccountSnapshotState = {
       ...subaccount,
       positions: (subaccount.positions ?? []).map(clonePosition),
@@ -794,15 +789,19 @@ const buildStateFromSnapshotMessage = (
 
   const candidateStatus: TraderStateStatus = {
     health,
-    isConnected: health === "live",
+    isConnected,
     isLoading: false,
     error: null,
+    hasPendingDeltas,
   };
   const status = sameTraderStateStatus(previousState.status, candidateStatus)
     ? previousState.status
     : candidateStatus;
 
-  const previousMessage = previousState.lastMessage;
+  const previousMessageSlot =
+    previousState.messageMeta.lastMessageSlot ??
+    previousState.lastMessage?.slot ??
+    null;
   return {
     key,
     authority: message.authority,
@@ -820,8 +819,8 @@ const buildStateFromSnapshotMessage = (
       lastSnapshotSlot: message.slot,
       lastSnapshotAtMs: now,
       slotDelta:
-        previousMessage && previousMessage.slot !== message.slot
-          ? message.slot - previousMessage.slot
+        previousMessageSlot !== null && previousMessageSlot !== message.slot
+          ? message.slot - previousMessageSlot
           : null,
       messageDeltaMs:
         previousState.messageMeta.lastMessageAtMs !== null
@@ -837,25 +836,17 @@ const buildStateFromSnapshotMessage = (
   };
 };
 
-/**
- * One subaccount delta to apply. `historyOnly` merges the delta's trade and
- * order history without touching replaceable account state, for deltas whose
- * state is already covered by a newer baseline or is not yet in sequence.
- */
-type SubaccountDeltaApplication = {
-  delta: TraderStateSubaccountDelta;
-  historyOnly: boolean;
-  slot: bigint;
-};
+type TraderStateDeltaApplication =
+  SubaccountDeltaApplication<TraderStateSubaccountDelta>;
 
 const maxAppliedStateSlot = (
-  applications: readonly SubaccountDeltaApplication[]
+  applications: readonly TraderStateDeltaApplication[]
 ): bigint | null => {
   let maxSlot: bigint | null = null;
-  for (const { historyOnly, slot } of applications) {
+  for (const { historyOnly, cursor } of applications) {
     if (historyOnly) continue;
-    if (maxSlot === null || slot > maxSlot) {
-      maxSlot = slot;
+    if (maxSlot === null || cursor.slot > maxSlot) {
+      maxSlot = cursor.slot;
     }
   }
   return maxSlot;
@@ -895,7 +886,7 @@ const mergeSubaccountHistory = (
 
 const applySubaccountDeltas = (
   current: PhoenixTraderStateStoreState,
-  applications: readonly SubaccountDeltaApplication[]
+  applications: readonly TraderStateDeltaApplication[]
 ): PhoenixTraderStateStoreState => {
   if (!current.snapshot || applications.length === 0) {
     return current;
@@ -964,10 +955,12 @@ const applySubaccountDeltas = (
 const applyDeltaMessage = (
   current: PhoenixTraderStateStoreState,
   message: TraderStateServerMessage,
-  applications: readonly SubaccountDeltaApplication[],
+  applications: readonly TraderStateDeltaApplication[],
   messageIsStale: boolean,
+  preserveMessageMeta: boolean,
   now: number,
-  health: TraderStateHealth
+  health: TraderStateHealth,
+  hasPendingDeltas: boolean
 ): PhoenixTraderStateStoreState => {
   if (!current.snapshot) {
     return current;
@@ -1004,10 +997,31 @@ const applyDeltaMessage = (
     isConnected: true,
     isLoading: false,
     error: null,
+    hasPendingDeltas,
   };
   const status = sameTraderStateStatus(current.status, candidateStatus)
     ? current.status
     : candidateStatus;
+
+  const previousMessageSlot =
+    current.messageMeta.lastMessageSlot ?? current.lastMessage?.slot ?? null;
+  const messageMeta = preserveMessageMeta
+    ? current.messageMeta
+    : {
+        lastMessageAtMs: now,
+        lastMessageSlot: message.slot,
+        lastMessageType: "delta" as const,
+        lastSnapshotSlot: current.messageMeta.lastSnapshotSlot,
+        lastSnapshotAtMs: current.messageMeta.lastSnapshotAtMs,
+        slotDelta:
+          previousMessageSlot !== null && previousMessageSlot !== message.slot
+            ? message.slot - previousMessageSlot
+            : null,
+        messageDeltaMs:
+          current.messageMeta.lastMessageAtMs !== null
+            ? now - current.messageMeta.lastMessageAtMs
+            : null,
+      };
 
   return {
     ...applied,
@@ -1017,22 +1031,8 @@ const applyDeltaMessage = (
       snapshot === current.snapshot
         ? current.snapshotMeta
         : buildSnapshotMetadata(snapshot),
-    lastMessage: message,
-    messageMeta: {
-      lastMessageAtMs: now,
-      lastMessageSlot: message.slot,
-      lastMessageType: "delta",
-      lastSnapshotSlot: current.messageMeta.lastSnapshotSlot,
-      lastSnapshotAtMs: current.messageMeta.lastSnapshotAtMs,
-      slotDelta:
-        current.lastMessage && current.lastMessage.slot !== message.slot
-          ? message.slot - current.lastMessage.slot
-          : null,
-      messageDeltaMs:
-        current.messageMeta.lastMessageAtMs !== null
-          ? now - current.messageMeta.lastMessageAtMs
-          : null,
-    },
+    lastMessage: preserveMessageMeta ? current.lastMessage : message,
+    messageMeta,
     marginInputs:
       applied.marginInputs ??
       buildTraderMarginInputs(
@@ -1043,6 +1043,11 @@ const applyDeltaMessage = (
       ),
   };
 };
+
+const cursorOf = (message: TraderStateServerMessage): TraderStateCursor => ({
+  slot: message.slot,
+  slotIndex: message.slotIndex,
+});
 
 const createInitialStoreState = (
   key: string,
@@ -1079,31 +1084,14 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
   private liveConnection: string | null = null;
   /** Transport connection of the last live message in this epoch. */
   private liveTransportConnection: number | undefined;
-  /** True until the current connection's first snapshot is applied. */
-  private awaitingLiveBaseline = true;
   /**
    * Lowest transport connection in this epoch opened after the last socket
    * drop. Frames tagged with an earlier connection were queued by a dropped
    * socket, including one that dropped before any of its frames were read.
    */
   private freshConnection = 0;
-  /**
-   * True from a dropped socket until the reconnected stream's snapshot
-   * applies. Deltas meanwhile may come from the dropped socket's queue, so
-   * they contribute history only and cannot restore live health.
-   */
-  private awaitingReconnectSnapshot = false;
-  /**
-   * Slot of the HTTP snapshot the current state came from. Live deltas below
-   * it only contribute history; cleared once a live snapshot is applied.
-   */
-  private fetchFloorSlot: bigint | null = null;
-  /** Last delta sequence reflected in state, per subaccount, on this connection. */
-  private readonly appliedSequenceBySubaccount = new Map<number, number>();
-  private readonly pendingDeltasBySubaccount = new Map<
-    number,
-    Map<number, { delta: TraderStateSubaccountDelta; slot: bigint }>
-  >();
+  private readonly ordering =
+    new TraderStateOrdering<TraderStateSubaccountDelta>();
   private readonly lifecycle = createLifecycle({
     onDemandStart: () => {
       this.bootstrapInBackground(false);
@@ -1113,8 +1101,9 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
       this.stopStream();
       this.updateStatus((status) => ({
         ...status,
-        health: this.snapshot() ? "bootstrapped" : status.health,
+        health: this.snapshot() ? this.deriveHealth(false) : status.health,
         isConnected: false,
+        hasPendingDeltas: false,
       }));
     },
   });
@@ -1248,6 +1237,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
       isConnected: false,
       isLoading: this.snapshot() === null,
       error: null,
+      hasPendingDeltas: false,
     }));
     void this.ensureBootstrapped(true)
       .catch((error: unknown) => {
@@ -1282,6 +1272,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
           health: "closed",
           isConnected: false,
           isLoading: false,
+          hasPendingDeltas: false,
         },
       },
       true
@@ -1306,17 +1297,25 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     );
   }
 
+  /**
+   * Health of the accepted state. A connected stream is live only once its
+   * baseline snapshot applied and no withheld delta is unresolved.
+   */
+  private deriveHealth(isConnected: boolean): TraderStateHealth {
+    if (
+      this.ordering.isRecovering() ||
+      (isConnected && this.ordering.awaitingLiveBaseline)
+    ) {
+      return "recovering";
+    }
+    return isConnected ? "live" : "bootstrapped";
+  }
+
   private stopStream(): void {
     this.streamAbort?.abort();
     this.streamAbort = null;
     this.liveConnection = null;
-    this.resetConnectionOrdering();
-  }
-
-  private resetConnectionOrdering(): void {
-    this.awaitingLiveBaseline = true;
-    this.appliedSequenceBySubaccount.clear();
-    this.pendingDeltasBySubaccount.clear();
+    this.ordering.resetConnection();
   }
 
   private bootstrapInBackground(force: boolean): void {
@@ -1393,15 +1392,17 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
         if (connection !== this.liveConnection) {
           this.liveConnection = connection;
           this.liveTransportConnection = transportConnection;
-          this.resetConnectionOrdering();
+          this.ordering.resetConnection();
         }
         this.applyLiveMessage(message);
       },
       onDisconnect: () => {
+        this.ordering.resetConnection();
         this.updateStatus((status) => ({
           ...status,
           health: this.snapshot() ? "recovering" : "cold",
           isConnected: false,
+          hasPendingDeltas: false,
         }));
       },
       onTransportDisconnect: () => {
@@ -1413,16 +1414,20 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
         if (dropped !== undefined) {
           this.freshConnection = Math.max(this.freshConnection, dropped + 1);
         }
-        this.awaitingReconnectSnapshot = true;
-        const current = this.store.getState().status;
-        if (!current.isConnected && current.health !== "bootstrapped") return;
-        this.updateStatus((status) => ({
-          ...status,
-          health: this.snapshot() ? "recovering" : "cold",
-          isConnected: false,
-        }));
+        this.ordering.resetConnection();
+        this.updateStatus((status) =>
+          !status.isConnected && status.health !== "bootstrapped"
+            ? { ...status, hasPendingDeltas: false }
+            : {
+                ...status,
+                health: this.snapshot() ? "recovering" : "cold",
+                isConnected: false,
+                hasPendingDeltas: false,
+              }
+        );
       },
       onError: (error) => {
+        this.ordering.resetConnection();
         const normalizedError = normalizeBackgroundError(
           error,
           "Trader state websocket stream failed"
@@ -1433,6 +1438,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
           health: this.snapshot() ? "recovering" : "cold",
           isConnected: false,
           error: normalizedError,
+          hasPendingDeltas: false,
         }));
       },
       afterBackoff: async () => {
@@ -1447,20 +1453,22 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
 
   private applyFetchedSnapshot(message: TraderStateServerMessage): void {
     const current = this.store.getState();
-    if (current.snapshot !== null) {
-      if (message.slot < current.snapshot.slot) {
-        return;
-      }
-      if (message.slot === current.snapshot.slot && current.source === "live") {
-        return;
-      }
+    const isConnected = current.status.isConnected;
+    if (
+      !this.ordering.acceptFetchedSnapshot(
+        cursorOf(message),
+        isConnected && current.source === "live"
+      )
+    ) {
+      return;
     }
-    this.fetchFloorSlot = message.slot;
     const next = buildStateFromSnapshotMessage(
       this.key,
       message,
       Date.now(),
-      "bootstrapped",
+      this.deriveHealth(isConnected),
+      isConnected,
+      this.ordering.hasPendingDeltas(),
       current
     );
     this.store.setState({ ...next, source: "fetch" }, true);
@@ -1476,18 +1484,18 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
 
   private applyLiveSnapshot(message: TraderStateServerMessage): void {
     const current = this.store.getState();
-    const isBaseline = this.awaitingLiveBaseline;
-    const acceptState =
-      isBaseline ||
-      current.snapshot === null ||
-      message.slot >= current.snapshot.slot;
+    const acceptance = this.ordering.acceptLiveSnapshot(
+      cursorOf(message),
+      message.subaccounts ?? []
+    );
 
-    if (!acceptState) {
+    if (acceptance === null) {
       const status: TraderStateStatus = {
-        health: "live",
+        health: this.deriveHealth(true),
         isConnected: true,
         isLoading: false,
         error: null,
+        hasPendingDeltas: this.ordering.hasPendingDeltas(),
       };
       if (!sameTraderStateStatus(current.status, status)) {
         this.store.setState({ ...current, status }, true);
@@ -1495,48 +1503,20 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
       return;
     }
 
-    this.awaitingLiveBaseline = false;
-    this.awaitingReconnectSnapshot = false;
-    this.fetchFloorSlot = null;
+    const { drained } = acceptance;
     let next: PhoenixTraderStateStoreState = {
       ...buildStateFromSnapshotMessage(
         this.key,
         message,
         Date.now(),
-        "live",
-        current,
-        (subaccountIndex, incomingSequence) => {
-          if (isBaseline) return false;
-          const applied = this.appliedSequenceBySubaccount.get(subaccountIndex);
-          return applied !== undefined && incomingSequence < applied;
-        }
+        this.deriveHealth(true),
+        true,
+        this.ordering.hasPendingDeltas(),
+        current
       ),
       source: "live",
     };
 
-    // Advance sequence watermarks only for subaccounts whose snapshot state was accepted.
-    for (const subaccount of message.subaccounts ?? []) {
-      const applied = this.appliedSequenceBySubaccount.get(
-        subaccount.subaccountIndex
-      );
-      if (
-        isBaseline ||
-        applied === undefined ||
-        subaccount.sequence >= applied
-      ) {
-        this.appliedSequenceBySubaccount.set(
-          subaccount.subaccountIndex,
-          subaccount.sequence
-        );
-      }
-    }
-
-    const drained: SubaccountDeltaApplication[] = [];
-    for (const subaccountIndex of Array.from(
-      this.pendingDeltasBySubaccount.keys()
-    )) {
-      drained.push(...this.drainPendingDeltas(subaccountIndex));
-    }
     next = applySubaccountDeltas(next, drained);
     const drainedSlot = maxAppliedStateSlot(drained);
     if (
@@ -1568,17 +1548,20 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     if (current.snapshot === null) {
       return;
     }
+    const cursor = cursorOf(message);
     const next = applyDeltaMessage(
       current,
       message,
       (message.deltas ?? []).map((delta) => ({
         delta,
         historyOnly: true,
-        slot: message.slot,
+        cursor,
       })),
       true,
+      true,
       Date.now(),
-      current.status.health
+      current.status.health,
+      current.status.hasPendingDeltas ?? false
     );
     this.store.setState({ ...next, status: current.status }, true);
   }
@@ -1587,100 +1570,32 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
     if (this.store.getState().snapshot === null) {
       return;
     }
-    if (this.awaitingReconnectSnapshot) {
+    if (this.ordering.awaitingLiveBaseline) {
+      // Nothing proves a delta before the baseline follows applied state,
+      // and it may come from a dropped socket's queue.
       this.applyHistoryOnlyDelta(message);
       return;
     }
-    const applications: SubaccountDeltaApplication[] = [];
-    let overflowed = false;
-
-    for (const delta of message.deltas ?? []) {
-      const { subaccountIndex, sequence } = delta;
-      const applied = this.appliedSequenceBySubaccount.get(subaccountIndex);
-      if (applied !== undefined && sequence <= applied) {
-        applications.push({ delta, historyOnly: true, slot: message.slot });
-        continue;
-      }
-      if (applied !== undefined && sequence > applied + 1) {
-        let pending = this.pendingDeltasBySubaccount.get(subaccountIndex);
-        if (!pending) {
-          pending = new Map();
-          this.pendingDeltasBySubaccount.set(subaccountIndex, pending);
-        }
-        pending.set(sequence, { delta, slot: message.slot });
-        overflowed ||= pending.size > MAX_PENDING_DELTAS_PER_SUBACCOUNT;
-        // State waits for the missing sequence; history events are final.
-        applications.push({ delta, historyOnly: true, slot: message.slot });
-        continue;
-      }
-      this.appliedSequenceBySubaccount.set(subaccountIndex, sequence);
-      applications.push({
-        delta,
-        historyOnly: this.isBelowFetchFloor(message.slot),
-        slot: message.slot,
-      });
-      applications.push(...this.drainPendingDeltas(subaccountIndex));
-    }
-
-    const messageIsStale = this.isBelowFetchFloor(message.slot);
+    const { applications, withheld, messageIsStale, overflowed } =
+      this.ordering.acceptLiveDelta(cursorOf(message), message.deltas ?? []);
     const next = applyDeltaMessage(
       this.store.getState(),
       message,
       applications,
       messageIsStale,
+      withheld,
       Date.now(),
-      "live"
+      this.deriveHealth(true),
+      this.ordering.hasPendingDeltas()
     );
     this.store.setState(
-      messageIsStale ? next : { ...next, source: "live" },
+      messageIsStale || withheld ? next : { ...next, source: "live" },
       true
     );
 
     if (overflowed) {
       this.resubscribeForBaseline();
     }
-  }
-
-  /**
-   * Returns pending deltas that now follow the applied sequence, in order,
-   * and discards pending deltas the applied sequence already covers.
-   */
-  private drainPendingDeltas(
-    subaccountIndex: number
-  ): SubaccountDeltaApplication[] {
-    const pending = this.pendingDeltasBySubaccount.get(subaccountIndex);
-    const applied = this.appliedSequenceBySubaccount.get(subaccountIndex);
-    if (!pending || applied === undefined) {
-      return [];
-    }
-
-    for (const sequence of Array.from(pending.keys())) {
-      if (sequence <= applied) {
-        pending.delete(sequence);
-      }
-    }
-
-    const drained: SubaccountDeltaApplication[] = [];
-    let next = applied + 1;
-    for (let entry = pending.get(next); entry; entry = pending.get(next)) {
-      pending.delete(next);
-      drained.push({
-        delta: entry.delta,
-        historyOnly: this.isBelowFetchFloor(entry.slot),
-        slot: entry.slot,
-      });
-      this.appliedSequenceBySubaccount.set(subaccountIndex, next);
-      next += 1;
-    }
-
-    if (pending.size === 0) {
-      this.pendingDeltasBySubaccount.delete(subaccountIndex);
-    }
-    return drained;
-  }
-
-  private isBelowFetchFloor(slot: bigint): boolean {
-    return this.fetchFloorSlot !== null && slot < this.fetchFloorSlot;
   }
 
   /**
@@ -1693,6 +1608,7 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
       ...status,
       health: this.snapshot() ? "recovering" : "cold",
       isConnected: false,
+      hasPendingDeltas: false,
     }));
   }
 
@@ -1720,9 +1636,10 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
           health:
             current.snapshot === null
               ? "cold"
-              : current.status.health === "live"
-                ? "live"
-                : "bootstrapped",
+              : this.ordering.isRecovering()
+                ? "recovering"
+                : current.status.health,
+          hasPendingDeltas: this.ordering.hasPendingDeltas(),
         },
       },
       true
@@ -1754,11 +1671,13 @@ class PhoenixTraderStateResourceImpl implements PhoenixTraderStateResource {
               isLoading: false,
               isConnected: streamConnected,
               error: normalizedError,
-              health: streamConnected
-                ? "live"
-                : this.snapshot()
-                  ? "recovering"
-                  : "cold",
+              health:
+                this.snapshot() === null
+                  ? "cold"
+                  : streamConnected
+                    ? this.deriveHealth(true)
+                    : "recovering",
+              hasPendingDeltas: this.ordering.hasPendingDeltas(),
             },
           },
           true
