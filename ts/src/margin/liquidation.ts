@@ -294,8 +294,8 @@ export const computeTraderLiquidationPricesFromMargin = (
  * result.
  *
  * The returned boundary assumes only the target-market mark changes. Resting
- * orders affect current maintenance margin through the supplied margin result,
- * but they do not fill along the price path.
+ * orders affect maintenance margin and fill loss at each candidate mark.
+ * They do not fill along the price path.
  */
 export const computeMarketLiquidationPriceFromMargin = (
   market: MarketMarginResult,
@@ -330,16 +330,21 @@ export const computeMarketLiquidationPriceFromMargin = (
     quoteLotsToUsd(absBigInt(virtualQuotePositionLots)) /
     Math.abs(basePositionUnits);
   const currentMarkTicks = toBigInt(marketParams.markPriceTicks);
-
-  if (
+  const limitOrderState = targetLimitOrderState(
+    market,
+    subaccount,
+    marketInput
+  );
+  const liquidatable = (ticks: bigint): boolean =>
     isLiquidatableAtTicks(
-      currentMarkTicks,
+      ticks,
       market,
       subaccount,
       marketParams,
-      marketInput
-    )
-  ) {
+      limitOrderState
+    );
+
+  if (liquidatable(currentMarkTicks)) {
     return {
       symbol: market.symbol,
       basePositionLots: market.basePositionLots,
@@ -351,10 +356,9 @@ export const computeMarketLiquidationPriceFromMargin = (
   }
 
   const liquidationPriceTicks = findLiquidationBoundaryTicks(
-    market,
-    subaccount,
-    marketParams,
-    marketInput
+    basePositionLots,
+    currentMarkTicks,
+    liquidatable
   );
   const liquidationPriceUsd =
     liquidationPriceTicks === null
@@ -385,6 +389,16 @@ const otherMarketMaintenanceMarginQuoteLots = (
     `Portfolio maintenance margin underflow for symbol ${market.symbol}`
   );
 };
+
+const otherMarketFillLossQuoteLots = (
+  market: MarketMarginResult,
+  subaccount: SubaccountMarginResult
+): bigint =>
+  checkedSubtractQuoteLots(
+    toBigInt(subaccount.margin.fillLossQuoteLots),
+    toBigInt(market.fillLossQuoteLots),
+    `Portfolio fill loss underflow for symbol ${market.symbol}`
+  );
 
 const checkedSubtractQuoteLots = (
   minuend: bigint,
@@ -439,25 +453,16 @@ const markPriceUsdFromParams = (marketParams: NormalizedMarketParams): number =>
   ticksToPriceUsd(toBigInt(marketParams.markPriceTicks), marketParams);
 
 const findLiquidationBoundaryTicks = (
-  market: MarketMarginResult,
-  subaccount: SubaccountMarginResult,
-  marketParams: NormalizedMarketParams,
-  marketInput?: MarketMarginInputs
+  basePositionLots: bigint,
+  currentMarkTicks: bigint,
+  liquidatable: (ticks: bigint) => boolean
 ): bigint | null => {
-  const basePositionLots = toBigInt(market.basePositionLots);
-  if (basePositionLots === 0n) {
-    return null;
-  }
-
-  const currentMarkTicks = toBigInt(marketParams.markPriceTicks);
   if (currentMarkTicks <= 0n) {
     return null;
   }
 
   if (basePositionLots > 0n) {
-    if (
-      !isLiquidatableAtTicks(0n, market, subaccount, marketParams, marketInput)
-    ) {
+    if (!liquidatable(0n)) {
       return null;
     }
 
@@ -465,15 +470,7 @@ const findLiquidationBoundaryTicks = (
     let high = currentMarkTicks;
     while (low + 1n < high) {
       const mid = low + (high - low) / 2n;
-      if (
-        isLiquidatableAtTicks(
-          mid,
-          market,
-          subaccount,
-          marketParams,
-          marketInput
-        )
-      ) {
+      if (liquidatable(mid)) {
         low = mid;
       } else {
         high = mid;
@@ -483,15 +480,7 @@ const findLiquidationBoundaryTicks = (
     return low;
   }
 
-  if (
-    !isLiquidatableAtTicks(
-      MAX_HAWKEYE_LIQUIDATION_TICKS,
-      market,
-      subaccount,
-      marketParams,
-      marketInput
-    )
-  ) {
+  if (!liquidatable(MAX_HAWKEYE_LIQUIDATION_TICKS)) {
     return null;
   }
 
@@ -499,9 +488,7 @@ const findLiquidationBoundaryTicks = (
   let high = MAX_HAWKEYE_LIQUIDATION_TICKS;
   while (low + 1n < high) {
     const mid = low + (high - low) / 2n;
-    if (
-      isLiquidatableAtTicks(mid, market, subaccount, marketParams, marketInput)
-    ) {
+    if (liquidatable(mid)) {
       high = mid;
     } else {
       low = mid;
@@ -516,7 +503,7 @@ const isLiquidatableAtTicks = (
   market: MarketMarginResult,
   subaccount: SubaccountMarginResult,
   marketParams: NormalizedMarketParams,
-  marketInput?: MarketMarginInputs
+  limitOrderState: LiquidationLimitOrderState
 ): boolean => {
   const basePositionLots = toBigInt(market.basePositionLots);
   const virtualQuotePositionLots = toBigInt(market.virtualQuotePositionLots);
@@ -539,18 +526,19 @@ const isLiquidatableAtTicks = (
     toBigInt(subaccount.margin.unsettledFundingQuoteLots) +
     (toBigInt(subaccount.margin.discountedUnrealizedPnlQuoteLots) -
       toBigInt(market.discountedUnrealizedPnlQuoteLots)) +
-    targetDiscountedPnl +
+    targetDiscountedPnl -
+    otherMarketFillLossQuoteLots(market, subaccount) -
+    fillLossAtTicks(limitOrderState, ticks, tickSize) +
     spotCollateral;
   if (effectiveCollateral < 0n) {
     return true;
   }
 
   const targetMaintenance = maintenanceMarginAtTicks(
+    basePositionLots,
+    limitOrderState,
     ticks,
-    market,
-    subaccount,
-    marketParams,
-    marketInput
+    marketParams
   );
   const maintenance =
     otherMarketMaintenanceMarginQuoteLots(market, subaccount) +
@@ -587,16 +575,13 @@ const spotCollateralValueAtTicks = (
   return total;
 };
 
-const maintenanceMarginAtTicks = (
-  ticks: bigint,
+const targetLimitOrderState = (
   market: MarketMarginResult,
   subaccount: SubaccountMarginResult,
-  marketParams: NormalizedMarketParams,
   marketInput?: MarketMarginInputs
-): bigint => {
-  const basePositionLots = toBigInt(market.basePositionLots);
+): LiquidationLimitOrderState => {
   const inputLimitOrderState = marketInput?.limitOrderMargin;
-  const limitOrderState = inputLimitOrderState
+  return inputLimitOrderState
     ? {
         totalNonReduceOnlyAskBaseLots: toBigInt(
           inputLimitOrderState.totalNonReduceOnlyAskBaseLots
@@ -613,51 +598,49 @@ const maintenanceMarginAtTicks = (
         lowestAsk: toBigInt(inputLimitOrderState.lowestAsk),
         highestBid: toBigInt(inputLimitOrderState.highestBid),
       }
-    : aggregateLimitOrderState(
-        market,
-        subaccount,
-        toBigInt(marketParams.markPriceTicks)
+    : aggregateLimitOrderStateFromOrders(
+        visibleOrdersForMarket(market, subaccount),
+        toBigInt(market.basePositionLots)
       );
-  const initialMargin = initialMarginForAssetAtTicks(
-    basePositionLots,
-    limitOrderState,
-    ticks,
-    marketParams
-  );
-  const maintenanceBps = toBigInt(
-    marketParams.riskFactors.maintenanceMarginFactorBps
-  );
-  return applyBps(initialMargin, maintenanceBps);
 };
 
-const aggregateLimitOrderState = (
-  market: MarketMarginResult,
-  subaccount: SubaccountMarginResult,
-  markPriceTicks: bigint
-): LiquidationLimitOrderState =>
-  aggregateLimitOrderStateFromOrders(
-    subaccount.limitOrders
-      .filter((order) => order.symbol === market.symbol)
-      .map((order) => ({
-        side: order.side,
-        priceTicks: toBigInt(order.priceTicks),
-        baseLotsRemaining: toBigInt(order.tradeSizeRemainingLots),
-        reduceOnly: order.reduceOnly,
-      })),
-    toBigInt(market.basePositionLots),
-    markPriceTicks
+const maintenanceMarginAtTicks = (
+  position: bigint,
+  limitOrderState: LiquidationLimitOrderState,
+  ticks: bigint,
+  marketParams: NormalizedMarketParams
+): bigint =>
+  applyBps(
+    initialMarginForAssetAtTicks(
+      position,
+      limitOrderState,
+      ticks,
+      marketParams
+    ),
+    toBigInt(marketParams.riskFactors.maintenanceMarginFactorBps)
   );
 
+const visibleOrdersForMarket = (
+  market: MarketMarginResult,
+  subaccount: SubaccountMarginResult
+): ProjectedLiquidationOrderInput[] =>
+  subaccount.limitOrders
+    .filter((order) => order.symbol === market.symbol)
+    .map((order) => ({
+      side: order.side,
+      priceTicks: toBigInt(order.priceTicks),
+      baseLotsRemaining: toBigInt(order.tradeSizeRemainingLots),
+      reduceOnly: order.reduceOnly,
+    }));
+
 /**
- * Aggregates resting orders into the limit-order margin state used by the
- * liquidation predicates. Best-price sentinels are built relative to the
- * given mark: only orders that could cross at that mark reserve fill-loss
- * margin, mirroring the canonical adverse-only sentinel semantics.
+ * Keep both best prices because a passive order can become adverse at a
+ * candidate mark. The optional mark is accepted for backward compatibility.
  */
 export const aggregateLimitOrderStateFromOrders = (
   orders: ProjectedLiquidationOrderInput[],
   basePositionLots: bigint,
-  markPriceTicks: bigint
+  _markPriceTicks?: bigint
 ): LiquidationLimitOrderState => {
   let totalNonReduceOnlyAskBaseLots = 0n;
   let totalReduceOnlyAskBaseLots = 0n;
@@ -670,19 +653,15 @@ export const aggregateLimitOrderStateFromOrders = (
     const size = order.baseLotsRemaining;
     const priceTicks = order.priceTicks;
     if (order.side === "ask") {
-      if (priceTicks < markPriceTicks) {
-        lowestAsk =
-          lowestAsk === 0n ? priceTicks : minBigInt(lowestAsk, priceTicks);
-      }
+      lowestAsk =
+        lowestAsk === 0n ? priceTicks : minBigInt(lowestAsk, priceTicks);
       if (order.reduceOnly) {
         totalReduceOnlyAskBaseLots += size;
       } else {
         totalNonReduceOnlyAskBaseLots += size;
       }
     } else {
-      if (priceTicks > markPriceTicks) {
-        highestBid = maxBigInt(highestBid, priceTicks);
-      }
+      highestBid = maxBigInt(highestBid, priceTicks);
       if (order.reduceOnly) {
         totalReduceOnlyBidBaseLots += size;
       } else {
@@ -770,29 +749,34 @@ const initialMarginForAssetAtTicks = (
       : 0n;
 
   collateralRequired += maxBigInt(marginBid, marginAsk);
-  const bidFillLoss =
-    totalBid > 0n
-      ? limitOrderFillLoss(
-          "bid",
-          totalBid,
-          limitOrderState.highestBid,
-          assetUnitPrice,
-          tickSize
-        )
-      : 0n;
-  const askFillLoss =
-    totalAsk > 0n
-      ? limitOrderFillLoss(
-          "ask",
-          totalAsk,
-          limitOrderState.lowestAsk,
-          assetUnitPrice,
-          tickSize
-        )
-      : 0n;
-  collateralRequired += maxBigInt(bidFillLoss, askFillLoss);
 
   return collateralRequired;
+};
+
+const fillLossAtTicks = (
+  limitOrderState: LiquidationLimitOrderState,
+  ticks: bigint,
+  tickSize: bigint
+): bigint => {
+  const markPrice = ticks * tickSize;
+  return maxBigInt(
+    limitOrderFillLoss(
+      "bid",
+      limitOrderState.totalNonReduceOnlyBidBaseLots +
+        limitOrderState.totalReduceOnlyBidBaseLots,
+      limitOrderState.highestBid,
+      markPrice,
+      tickSize
+    ),
+    limitOrderFillLoss(
+      "ask",
+      limitOrderState.totalNonReduceOnlyAskBaseLots +
+        limitOrderState.totalReduceOnlyAskBaseLots,
+      limitOrderState.lowestAsk,
+      markPrice,
+      tickSize
+    )
+  );
 };
 
 const marginIncreaseForBids = (
@@ -936,8 +920,10 @@ export interface ProjectedLiquidationInput {
   collateralBalanceQuoteLots: bigint;
   portfolioUnsettledFundingQuoteLots: bigint;
   portfolioDiscountedUnrealizedPnlQuoteLots: bigint;
+  portfolioFillLossQuoteLots: bigint;
   portfolioMaintenanceMarginQuoteLots: bigint;
   targetDiscountedUnrealizedPnlQuoteLots: bigint;
+  targetFillLossQuoteLots: bigint;
   targetMaintenanceMarginQuoteLots: bigint;
   /** Valued spot collateral; target-market assets reprice along the path. */
   spotCollaterals?: readonly SpotCollateralMarginResult[];
@@ -1015,19 +1001,19 @@ export const computeProjectedLiquidation = (
     });
 
   let limitOrderState = input.limitOrderState;
+  const liquidatable = (ticks: bigint): boolean =>
+    isProjectedLiquidatableAtTicks(
+      ticks,
+      basePositionLots,
+      virtualQuotePositionLots,
+      limitOrderState,
+      input,
+      marketParams
+    );
   let staticLiquidationPriceTicks: bigint | null = null;
   let nextFill = 0;
   for (;;) {
-    if (
-      isProjectedLiquidatableAtTicks(
-        simMarkTicks,
-        basePositionLots,
-        virtualQuotePositionLots,
-        limitOrderState,
-        input,
-        marketParams
-      )
-    ) {
+    if (liquidatable(simMarkTicks)) {
       return {
         liquidationPriceTicks: simMarkTicks,
         staticLiquidationPriceTicks:
@@ -1036,13 +1022,10 @@ export const computeProjectedLiquidation = (
       };
     }
 
-    const boundary = findProjectedLiquidationBoundaryTicks(
+    const boundary = findLiquidationBoundaryTicks(
       basePositionLots,
-      virtualQuotePositionLots,
-      limitOrderState,
       simMarkTicks,
-      input,
-      marketParams
+      liquidatable
     );
     if (nextFill === 0) {
       staticLiquidationPriceTicks = boundary;
@@ -1100,8 +1083,7 @@ export const computeProjectedLiquidation = (
     simMarkTicks = order.priceTicks;
     limitOrderState = aggregateLimitOrderStateFromOrders(
       input.visibleOrders.filter((_, index) => !consumed[index]),
-      basePositionLots,
-      simMarkTicks
+      basePositionLots
     );
   }
 };
@@ -1128,12 +1110,19 @@ const isProjectedLiquidatableAtTicks = (
     input.spotCollaterals ?? [],
     tickSize
   );
+  const otherFillLoss = checkedSubtractQuoteLots(
+    input.portfolioFillLossQuoteLots,
+    input.targetFillLossQuoteLots,
+    "Portfolio fill loss underflow in projected liquidation"
+  );
   const effectiveCollateral =
     input.collateralBalanceQuoteLots +
     input.portfolioUnsettledFundingQuoteLots +
     (input.portfolioDiscountedUnrealizedPnlQuoteLots -
       input.targetDiscountedUnrealizedPnlQuoteLots) +
-    targetDiscountedPnl +
+    targetDiscountedPnl -
+    otherFillLoss -
+    fillLossAtTicks(limitOrderState, ticks, tickSize) +
     spotCollateral;
   if (effectiveCollateral < 0n) {
     return true;
@@ -1144,71 +1133,13 @@ const isProjectedLiquidatableAtTicks = (
     input.targetMaintenanceMarginQuoteLots,
     "Portfolio maintenance margin underflow in projected liquidation"
   );
-  const targetMaintenance = applyBps(
-    initialMarginForAssetAtTicks(
-      basePositionLots,
-      limitOrderState,
-      ticks,
-      marketParams
-    ),
-    toBigInt(marketParams.riskFactors.maintenanceMarginFactorBps)
+  const targetMaintenance = maintenanceMarginAtTicks(
+    basePositionLots,
+    limitOrderState,
+    ticks,
+    marketParams
   );
   return effectiveCollateral < otherMaintenanceMargin + targetMaintenance;
-};
-
-const findProjectedLiquidationBoundaryTicks = (
-  basePositionLots: bigint,
-  virtualQuotePositionLots: bigint,
-  limitOrderState: LiquidationLimitOrderState,
-  currentMarkTicks: bigint,
-  input: ProjectedLiquidationInput,
-  marketParams: NormalizedMarketParams
-): bigint | null => {
-  const liquidatable = (ticks: bigint): boolean =>
-    isProjectedLiquidatableAtTicks(
-      ticks,
-      basePositionLots,
-      virtualQuotePositionLots,
-      limitOrderState,
-      input,
-      marketParams
-    );
-
-  if (basePositionLots > 0n) {
-    if (!liquidatable(0n)) {
-      return null;
-    }
-
-    let low = 0n;
-    let high = currentMarkTicks;
-    while (low + 1n < high) {
-      const mid = low + (high - low) / 2n;
-      if (liquidatable(mid)) {
-        low = mid;
-      } else {
-        high = mid;
-      }
-    }
-
-    return low;
-  }
-
-  if (!liquidatable(MAX_HAWKEYE_LIQUIDATION_TICKS)) {
-    return null;
-  }
-
-  let low = currentMarkTicks;
-  let high = MAX_HAWKEYE_LIQUIDATION_TICKS;
-  while (low + 1n < high) {
-    const mid = low + (high - low) / 2n;
-    if (liquidatable(mid)) {
-      high = mid;
-    } else {
-      low = mid;
-    }
-  }
-
-  return high;
 };
 
 /** Per-market projected liquidation result with display USD at the edge. */
@@ -1243,11 +1174,7 @@ export const computeMarketProjectedLiquidationFromMargin = (
     marketParams: NormalizedMarketParams
   ) => ProjectedLiquidationResult = computeProjectedLiquidation
 ): MarketProjectedLiquidationResult | null => {
-  const input = buildProjectedLiquidationInput(
-    market,
-    subaccount,
-    marketParams
-  );
+  const input = buildProjectedLiquidationInput(market, subaccount);
   if (input === null) {
     return null;
   }
@@ -1304,31 +1231,21 @@ export const computeSubaccountProjectedLiquidationFromMargin = (
 
 const buildProjectedLiquidationInput = (
   market: MarketMarginResult,
-  subaccount: SubaccountMarginResult,
-  marketParams: NormalizedMarketParams
+  subaccount: SubaccountMarginResult
 ): ProjectedLiquidationInput | null => {
   const basePositionLots = toBigInt(market.basePositionLots);
   if (basePositionLots === 0n) {
     return null;
   }
 
-  const markPriceTicks = toBigInt(marketParams.markPriceTicks);
-  const visibleOrders: ProjectedLiquidationOrderInput[] = subaccount.limitOrders
-    .filter((order) => order.symbol === market.symbol)
-    .map((order) => ({
-      side: order.side,
-      priceTicks: toBigInt(order.priceTicks),
-      baseLotsRemaining: toBigInt(order.tradeSizeRemainingLots),
-      reduceOnly: order.reduceOnly,
-    }));
+  const visibleOrders = visibleOrdersForMarket(market, subaccount);
 
   return {
     basePositionLots,
     virtualQuotePositionLots: toBigInt(market.virtualQuotePositionLots),
     limitOrderState: aggregateLimitOrderStateFromOrders(
       visibleOrders,
-      basePositionLots,
-      markPriceTicks
+      basePositionLots
     ),
     visibleOrders,
     collateralBalanceQuoteLots: toBigInt(
@@ -1340,12 +1257,14 @@ const buildProjectedLiquidationInput = (
     portfolioDiscountedUnrealizedPnlQuoteLots: toBigInt(
       subaccount.margin.discountedUnrealizedPnlQuoteLots
     ),
+    portfolioFillLossQuoteLots: toBigInt(subaccount.margin.fillLossQuoteLots),
     portfolioMaintenanceMarginQuoteLots: toBigInt(
       subaccount.margin.maintenanceMarginQuoteLots
     ),
     targetDiscountedUnrealizedPnlQuoteLots: toBigInt(
       market.discountedUnrealizedPnlQuoteLots
     ),
+    targetFillLossQuoteLots: toBigInt(market.fillLossQuoteLots),
     targetMaintenanceMarginQuoteLots: toBigInt(
       market.maintenanceMarginQuoteLots
     ),
@@ -1447,8 +1366,10 @@ const projectedLiquidationCacheKey = (
     input.collateralBalanceQuoteLots,
     input.portfolioUnsettledFundingQuoteLots,
     input.portfolioDiscountedUnrealizedPnlQuoteLots,
+    input.portfolioFillLossQuoteLots,
     input.portfolioMaintenanceMarginQuoteLots,
     input.targetDiscountedUnrealizedPnlQuoteLots,
+    input.targetFillLossQuoteLots,
     input.targetMaintenanceMarginQuoteLots,
     state.totalNonReduceOnlyAskBaseLots,
     state.totalReduceOnlyAskBaseLots,

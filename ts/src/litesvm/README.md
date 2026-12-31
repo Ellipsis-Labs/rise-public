@@ -4,7 +4,7 @@
 builders, and LiteSVM localnet helpers for TypeScript integration tests.
 
 Use this subpath only in tests and integration harnesses, not in browser or
-React Native runtime code. Install `litesvm` (`^1.4.0`) as a dev-dependency in
+React Native runtime code. Install `litesvm` (`^1.6.4`) as a dev-dependency in
 your test project.
 
 ## Configure an Exchange

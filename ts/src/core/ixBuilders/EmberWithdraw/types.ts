@@ -10,10 +10,10 @@ import type { AccountMeta } from "@solana/kit";
 
 export interface EmberWithdrawParams {
   owner: Authority; // Owner wallet (signer)
-  inputMint: MintAddress; // Input token mint (Phoenix)
-  outputMint: MintAddress; // Output token mint (USDC)
-  inputTokenAccount: TokenAccountAddress; // Owner's input token account (Phoenix ATA)
-  outputTokenAccount: TokenAccountAddress; // Owner's output token account (USDC ATA)
+  inputMint: MintAddress; // Input token mint (USDC)
+  outputMint: MintAddress; // Output token mint (Phoenix)
+  inputTokenAccount: TokenAccountAddress; // Owner's input token account (USDC ATA)
+  outputTokenAccount: TokenAccountAddress; // Owner's output token account (Phoenix ATA)
   emberState: EmberStateAddress; // Ember state PDA
   emberVault: EmberVaultAddress; // Ember vault PDA
   amount: bigint | null; // Amount to withdraw in lamports (null for full withdrawal)

@@ -209,7 +209,8 @@ export const isMarginTransitionAllowed = (
 const getSwapMarginState = (margin: MarginTotals): MarginTotals => {
   const collateral =
     BigInt(margin.effectiveCollateralForWithdrawalsQuoteLots) +
-    BigInt(margin.spotCollateralDiscountedQuoteLots ?? "0");
+    BigInt(margin.spotCollateralDiscountedQuoteLots ?? "0") -
+    BigInt(margin.fillLossQuoteLots);
 
   return {
     ...margin,

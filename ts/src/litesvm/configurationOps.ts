@@ -25,7 +25,7 @@ import {
   type WithdrawalRateLimits,
 } from "@/core/ixBuilders/Admin";
 import {
-  buildLimitOrderMarginStateFromOrdersAtMark,
+  buildLimitOrderMarginStateFromOrders,
   NATIVE_SOL_ASSET_INDEX,
   type LimitOrderMarginInput,
   type MarketMarginInputs,
@@ -881,10 +881,9 @@ export const buildLocalnetPortfolio = (
         const basePos = existing?.position
           ? BigInt(existing.position.basePositionLots)
           : 0n;
-        const limitOrderMargin = buildLimitOrderMarginStateFromOrdersAtMark(
+        const limitOrderMargin = buildLimitOrderMarginStateFromOrders(
           limitOrders,
-          basePos,
-          market.markPriceTicks
+          basePos
         );
         marketInputsBySymbol.set(market.symbol, {
           symbol: market.symbol,

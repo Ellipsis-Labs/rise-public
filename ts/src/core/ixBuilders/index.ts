@@ -24,6 +24,7 @@ export * from "./PlacePostOnlyOrder";
 export * from "./PlacePositionConditionalOrder";
 export * from "./PlaceStopLoss";
 export * from "./RegisterTrader";
+export * from "./ReallocEscrow";
 export * from "./ReallocTrader";
 export * from "./OnboardTraderDelegated";
 export * from "./Spline";

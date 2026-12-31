@@ -11,7 +11,8 @@ export const getEmberWithdrawEncoder = (): {
   encode: (amount: bigint | null) => Uint8Array;
 } => ({
   encode: (amount: bigint | null): Uint8Array => {
-    if (amount) {
+    // Untyped callers may pass undefined, which encodes as None like null.
+    if (amount != null) {
       const result = new Uint8Array(17);
 
       // 1. Set discriminant (8 bytes)

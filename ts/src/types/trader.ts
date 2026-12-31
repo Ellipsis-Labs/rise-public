@@ -191,7 +191,8 @@ export interface TraderView {
   effectiveCollateralForWithdrawals: TokenAmount;
   /** Maximum quote collateral currently withdrawable: the tighter of
    * effectiveCollateralForWithdrawals plus discounted spot collateral minus
-   * initialMarginForWithdrawals, and the positive part of
+   * initialMarginForWithdrawals and the loss from filling resting orders priced
+   * through mark, and the positive part of
    * effectiveCollateralForWithdrawals, less the locked deposit remaining once
    * unsettled funding settles, and floored at zero. Defaults to zero for API
    * versions that predate the field. */

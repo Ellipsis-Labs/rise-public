@@ -179,7 +179,8 @@ describe("retained resources across a websocket transport drop", () => {
     const release = resource.retain();
     await vi.advanceTimersByTimeAsync(0);
 
-    latestSocket().deliver(traderStateFrame(11));
+    // A connection opens with its baseline snapshot.
+    latestSocket().deliver(traderSnapshotFrame(11));
     await vi.advanceTimersByTimeAsync(0);
     expect(resource.status()).toMatchObject({
       health: "live",
