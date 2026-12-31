@@ -270,12 +270,14 @@ const computeProjectedLiquidationPriceTicks = (
     portfolioMaintenanceMarginQuoteLots: toBigInt(
       String(totals.maintenanceMarginQuoteLots)
     ),
+    portfolioFillLossQuoteLots: toBigInt(String(totals.fillLossQuoteLots)),
     targetDiscountedUnrealizedPnlQuoteLots: toBigInt(
       market.discountedUnrealizedPnlQuoteLots
     ),
     targetMaintenanceMarginQuoteLots: toBigInt(
       market.maintenanceMarginQuoteLots
     ),
+    targetFillLossQuoteLots: toBigInt(market.fillLossQuoteLots),
     spotCollaterals,
   };
 

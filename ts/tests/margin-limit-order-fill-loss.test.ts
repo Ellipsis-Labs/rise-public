@@ -6,7 +6,7 @@ import {
 import type { MarketParams } from "@/margin";
 
 // Mirrors the canonical Rust test
-// `limit_order_margin_includes_adverse_fill_loss_against_mark`
+// `adverse_fill_loss_is_left_out_of_initial_margin`
 // (program-core/exchange/src/margin.rs): tick size 10, mark price 100 ticks
 // (= 1000 quote lots per base lot), flat 10x leverage, 100% limit-order risk
 // factor so the leverage-based order margin is undiscounted.
@@ -34,14 +34,14 @@ const fillLossMarketParams = (): MarketParams => ({
   isolatedOnly: false,
 });
 
-const computeInitialMargin = (
-  orders: Array<{
-    side: "bid" | "ask";
-    priceTicks: string;
-    sizeRemainingLots: string;
-    reduceOnly: boolean;
-  }>
-): { initialMargin: string; limitOrderMargin: string } => {
+type TestOrder = {
+  side: "bid" | "ask";
+  priceTicks: string;
+  sizeRemainingLots: string;
+  reduceOnly: boolean;
+};
+
+const computeMargin = (orders: TestOrder[]) => {
   const calculator = createMarginCalculator([fillLossMarketParams()]);
   const result = calculator.computeSubaccountMarginFromInputs({
     subaccountIndex: 0,
@@ -60,92 +60,49 @@ const computeInitialMargin = (
       },
     ],
   });
-  return {
-    initialMargin: result.margin.initialMarginQuoteLots,
-    limitOrderMargin: result.margin.limitOrderMarginQuoteLots,
-  };
+  return result.margin;
 };
 
-describe("limit order adverse-fill-loss reserve", () => {
-  it("reserves fill loss for a resting bid above mark", () => {
-    // Bid at 200 ticks vs mark at 100 ticks: leverage margin 1_000 plus an
-    // adverse fill loss of 10 * (2000 - 1000) = 10_000.
-    const { initialMargin, limitOrderMargin } = computeInitialMargin([
-      {
-        side: "bid",
-        priceTicks: "200",
-        sizeRemainingLots: "10",
-        reduceOnly: false,
-      },
-    ]);
-    expect(initialMargin).toBe("11000");
-    expect(limitOrderMargin).toBe("11000");
-  });
-
-  it("reserves fill loss for a resting ask below mark", () => {
-    // Ask at 50 ticks vs mark at 100 ticks: leverage margin 1_000 plus an
-    // adverse fill loss of 10 * (1000 - 500) = 5_000.
-    const { initialMargin } = computeInitialMargin([
-      {
-        side: "ask",
-        priceTicks: "50",
-        sizeRemainingLots: "10",
-        reduceOnly: false,
-      },
-    ]);
-    expect(initialMargin).toBe("6000");
-  });
-
-  it("reserves nothing for orders resting on the passive side of mark", () => {
-    // Bid below mark and ask above mark fill out-of-the-money, so no fill-loss
-    // reserve; only the leverage-based order margin (1_000 each, max = 1_000).
-    const { initialMargin } = computeInitialMargin([
-      {
-        side: "bid",
-        priceTicks: "50",
-        sizeRemainingLots: "10",
-        reduceOnly: false,
-      },
-      {
-        side: "ask",
-        priceTicks: "200",
-        sizeRemainingLots: "10",
-        reduceOnly: false,
-      },
-    ]);
-    expect(initialMargin).toBe("1000");
-  });
-
-  it("reserves only the larger fill loss when both sides are adverse", () => {
-    // Bid at 200 ticks (loss 10_000) and ask at 50 ticks (loss 5_000) resting
-    // at once: leverage margin 1_000 plus the larger loss, not the 15_000 sum.
-    const { initialMargin } = computeInitialMargin([
-      {
-        side: "bid",
-        priceTicks: "200",
-        sizeRemainingLots: "10",
-        reduceOnly: false,
-      },
-      {
-        side: "ask",
-        priceTicks: "50",
-        sizeRemainingLots: "10",
-        reduceOnly: false,
-      },
-    ]);
-    expect(initialMargin).toBe("11000");
-  });
+const order = (side: "bid" | "ask", priceTicks: string): TestOrder => ({
+  side,
+  priceTicks,
+  sizeRemainingLots: "10",
+  reduceOnly: false,
 });
 
-const computeInitialMarginWithPosition = (
+describe("resting order fill loss", () => {
+  // Ten lots bid at 200 lose 10 * (2000 - 1000) = 10_000 and ten lots
+  // offered at 50 lose 10 * (1000 - 500) = 5_000. With both resting only one
+  // side can fill adversely, so the loss is 10_000, not the 15_000 sum. The
+  // orders' initial margin is 1_000 either way.
+  it.each([
+    { orders: [order("bid", "200")], fillLoss: "10000", ec: "-10000" },
+    { orders: [order("ask", "50")], fillLoss: "5000", ec: "-5000" },
+    {
+      orders: [order("bid", "50"), order("ask", "200")],
+      fillLoss: "0",
+      ec: "0",
+    },
+    {
+      orders: [order("bid", "200"), order("ask", "50")],
+      fillLoss: "10000",
+      ec: "-10000",
+    },
+  ])(
+    "comes off effective collateral, not initial margin: $orders",
+    ({ orders, fillLoss, ec }) => {
+      const margin = computeMargin(orders);
+      expect(margin.initialMarginQuoteLots).toBe("1000");
+      expect(margin.fillLossQuoteLots).toBe(fillLoss);
+      expect(margin.effectiveCollateralQuoteLots).toBe(ec);
+    }
+  );
+});
+
+const computeMarginWithPosition = (
   basePositionLots: string,
-  orders: Array<{
-    side: "bid" | "ask";
-    priceTicks: string;
-    sizeRemainingLots: string;
-    reduceOnly: boolean;
-  }>
-): string => {
+  orders: TestOrder[]
+) => {
   const calculator = createMarginCalculator([fillLossMarketParams()]);
   const result = calculator.computeSubaccountMarginFromInputs({
     subaccountIndex: 0,
@@ -171,39 +128,36 @@ const computeInitialMarginWithPosition = (
       },
     ],
   });
-  return result.margin.initialMarginQuoteLots;
+  return result.margin;
 };
 
 describe("reduce-only fill-loss capping by opposite position", () => {
   it("reserves an ordinary reversal after a capped reduce-only close", () => {
     for (const side of ["ask", "bid"] as const) {
-      const initialMargin = computeInitialMarginWithPosition(
-        side === "ask" ? "5" : "-5",
-        [
-          {
-            side,
-            priceTicks: "100",
-            sizeRemainingLots: "1000",
-            reduceOnly: true,
-          },
-          {
-            side,
-            priceTicks: "100",
-            sizeRemainingLots: "10",
-            reduceOnly: false,
-          },
-        ]
-      );
+      const margin = computeMarginWithPosition(side === "ask" ? "5" : "-5", [
+        {
+          side,
+          priceTicks: "100",
+          sizeRemainingLots: "1000",
+          reduceOnly: true,
+        },
+        {
+          side,
+          priceTicks: "100",
+          sizeRemainingLots: "10",
+          reduceOnly: false,
+        },
+      ]);
       // Five RO lots close the position; the ordinary order opens ten lots.
-      expect(initialMargin).toBe("1000");
+      expect(margin.initialMarginQuoteLots).toBe("1000");
     }
   });
 
   it("caps a huge reduce-only order to the small opposite position", () => {
     // Long 5 lots with a reduce-only ask of 1_000 lots at 50 ticks. Only 5 lots
-    // can actually reduce the long, so the reserve is 5 * (1000 - 500) = 2_500,
-    // plus position margin 500 -> 3_000. Uncapped it would be 500_500.
-    const initialMargin = computeInitialMarginWithPosition("5", [
+    // can actually reduce the long, so the fill loss is 5 * (1000 - 500) =
+    // 2_500. Uncapped it would be 500_000.
+    const margin = computeMarginWithPosition("5", [
       {
         side: "ask",
         priceTicks: "50",
@@ -211,13 +165,13 @@ describe("reduce-only fill-loss capping by opposite position", () => {
         reduceOnly: true,
       },
     ]);
-    expect(initialMargin).toBe("3000");
+    expect(margin.fillLossQuoteLots).toBe("2500");
   });
 
-  it("reserves nothing for a reduce-only order on the position's own side", () => {
+  it("charges no fill loss for a reduce-only order on the position's own side", () => {
     // Long 5 lots with a reduce-only bid: a bid would increase the long, so it
-    // is capped to zero and reserves no fill loss. Only position margin (500).
-    const initialMargin = computeInitialMarginWithPosition("5", [
+    // is capped to zero.
+    const margin = computeMarginWithPosition("5", [
       {
         side: "bid",
         priceTicks: "200",
@@ -225,13 +179,13 @@ describe("reduce-only fill-loss capping by opposite position", () => {
         reduceOnly: true,
       },
     ]);
-    expect(initialMargin).toBe("500");
+    expect(margin.fillLossQuoteLots).toBe("0");
   });
 
-  it("reserves the full fill loss when reduce-only fits within the position", () => {
-    // Short 10 lots with a reduce-only bid of 10 lots at 200 ticks: not capped,
-    // reserve 10 * (2000 - 1000) = 10_000 plus position margin 1_000 -> 11_000.
-    const initialMargin = computeInitialMarginWithPosition("-10", [
+  it("charges the full fill loss when reduce-only fits within the position", () => {
+    // Short 10 lots with a reduce-only bid of 10 lots at 200 ticks: not
+    // capped, so the fill loss is 10 * (2000 - 1000) = 10_000.
+    const margin = computeMarginWithPosition("-10", [
       {
         side: "bid",
         priceTicks: "200",
@@ -239,7 +193,7 @@ describe("reduce-only fill-loss capping by opposite position", () => {
         reduceOnly: true,
       },
     ]);
-    expect(initialMargin).toBe("11000");
+    expect(margin.fillLossQuoteLots).toBe("10000");
   });
 });
 
@@ -293,19 +247,21 @@ it("uses FIFO trading exposure only for the supplied market and keeps withdrawal
       tradingMarketSymbol: params.symbol,
     });
     const aggregate = calculator.computeSubaccountMarginFromInputs(inputs);
+    // Position margin 1_000 plus discounted reversal margin 500 when the RO
+    // close ranks first; withdrawals charge the undiscounted 1_000.
     expect(ordered.margin.initialMarginQuoteLots).toBe(
-      roFirst ? "1800" : "1300"
+      roFirst ? "1500" : "1000"
     );
-    expect(ordered.margin.initialMarginForWithdrawalsQuoteLots).toBe("2300");
-    expect(aggregate.margin.initialMarginQuoteLots).toBe("1800");
+    expect(ordered.margin.initialMarginForWithdrawalsQuoteLots).toBe("2000");
+    expect(aggregate.margin.initialMarginQuoteLots).toBe("1500");
   }
 });
 
 it("prices a draft order as the newest order at its price", () => {
   // Long 10 with an ordinary ask of 20 at 99. A reduce-only draft ask of 10
   // at 99 joins behind it: the 20 closes the long and opens a short first, so
-  // the draft adds no exposure. It still reserves its fill loss against the
-  // mark of 100: 10 lots * 1 tick * 10 quote lots per tick = 100. Ranked ahead
+  // the draft adds no exposure. It still adds fill loss against the mark of
+  // 100: 10 lots * 1 tick * 10 quote lots per tick = 100. Ranked ahead
   // of the 20 it would also add the 500 that separates the orderings above.
   const params = fillLossMarketParams();
   params.leverageTiers[0].limitOrderRiskFactorBps = "5000";

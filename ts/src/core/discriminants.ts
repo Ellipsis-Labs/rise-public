@@ -76,6 +76,7 @@ export const DISCRIMINANTS: DiscriminantMap = {
   SET_PERMISSION: sha2_const("global:set_permission"),
   SET_PERMISSION_DELEGATED: sha2_const("global:set_permission_delegated"),
   CREATE_ESCROW_ACCOUNT: sha2_const("global:create_escrow_account"),
+  REALLOC_ESCROW: sha2_const("global:realloc_escrow"),
   CREATE_ESCROW_REQUEST: sha2_const("global:create_escrow_request"),
   ACCEPT_ESCROW_REQUEST: sha2_const("global:accept_escrow_request"),
   CANCEL_ESCROW_REQUEST: sha2_const("global:cancel_escrow_request"),

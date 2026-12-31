@@ -71,7 +71,11 @@ import type { Authority } from "@/primitives";
 import type { InstructionsWithAccountsAndData } from "@/primitives/_utilityTypes";
 import { AccountRole } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { DISCRIMINANTS, FLICKER_DISCRIMINANTS } from "@/core/discriminants";
+import {
+  DISCRIMINANTS,
+  EMBER_DISCRIMINANTS,
+  FLICKER_DISCRIMINANTS,
+} from "@/core/discriminants";
 
 const resolvedOrderContext = {
   exchange: {
@@ -1373,6 +1377,26 @@ describe("resolved ix builders", () => {
     expect(ix.accounts[3]?.address).toBe("phoenix-mint");
     expect(ix.accounts[4]?.address).toBe("usdc-token-account");
     expect(ix.accounts[5]?.address).toBe("phoenix-token-account");
+  });
+
+  it("rejects a zero ember withdraw amount", () => {
+    expect(() =>
+      buildEmberWithdrawIxResolved({
+        exchange: resolvedDepositExchange,
+        trader: resolvedDepositTrader,
+        amount: 0n,
+      })
+    ).toThrow("Amount must be greater than 0");
+  });
+
+  it("encodes a null ember withdraw amount as a full withdrawal", () => {
+    const ix = buildEmberWithdrawIxResolved({
+      exchange: resolvedDepositExchange,
+      trader: resolvedDepositTrader,
+      amount: null,
+    });
+
+    expect(Array.from(ix.data)).toEqual([...EMBER_DISCRIMINANTS.WITHDRAW, 0]);
   });
 
   it("builds a resolved stop-loss ix synchronously", () => {

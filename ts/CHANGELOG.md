@@ -3,6 +3,33 @@
 Entries are drafted by Phoenix Rise sync PRs. Review and edit each
 entry in this repo before merging.
 
+## v0.17.3 - 2026-12-31
+
+Source Phoenix commit: `d7da79e5a616b23789c80ea71979b567383eeba5`
+
+### Summary
+
+- Added `buildReallocEscrowIx` and `ReallocEscrowParams`, which ensure a trader's escrow has room for a sender's request. Also added the matching discriminant, instruction metadata and `EscrowCapacityIncreased` LiteSVM event.
+- Added the `DisableCollateralDeposit` trader preference, its `CollateralDeposit` toggle target and a `disableCollateralDeposit` field on decoded traders.
+- Margin results now report resting-order fill loss separately as `fillLossQuoteLots`, for each market and in subaccount totals.
+- Improved trader-state stream ordering and gap recovery, including protection against stale snapshots rolling back state. `TraderStateStatus` adds an optional `hasPendingDeltas` flag.
+- Added program error metadata for `ClosePositionsAtLossTraderHasFillLoss`.
+
+### Breaking Changes
+
+- **Margin calculations:** Fill loss is no longer part of initial or limit-order margin. It is now deducted from effective collateral. Withdrawal limits, collateral swap checks, draft-order requirements and liquidation prices account for it, so computed values can differ from earlier releases.
+- **Required fields:** `TraderPreferences` and `Trader` now require `disableCollateralDeposit`. `MarginTotals` and `MarketMarginResult` require `fillLossQuoteLots`. Projected liquidation inputs require `portfolioFillLossQuoteLots` and `targetFillLossQuoteLots`.
+- **Ember withdrawals:** An `amount` of `0n` now throws instead of being encoded as a full withdrawal. Pass `null` to withdraw the full balance.
+- **Trader-state streams:** Each connection must deliver a snapshot before its deltas can update account state. Custom stream providers that send only deltas need to add this opening snapshot.
+- **LiteSVM:** The optional `litesvm` peer dependency now requires `^1.6.4`.
+
+### Consumer Notes
+
+- If you add initial margin to estimate what an order consumes, include the change in `fillLossQuoteLots`. Do not deduct fill loss again from `effectiveCollateralQuoteLots`, which is already net of it.
+- Trader state can report `recovering` while remaining connected. Use `health` rather than `isConnected` alone to decide whether state is fully current.
+- You can prepend `buildReallocEscrowIx` to escrow requests. It does nothing if a slot is free or the sender already has a request. Otherwise, the sender pays rent for the added slot.
+- Ember withdrawal parameter documentation now correctly identifies USDC as the input side and Phoenix tokens as the output side, matching deposit naming.
+
 ## v0.16.2 - 2026-12-16
 
 Source Phoenix commit: `24b26639677cc64ae04b53f9c3252bf49636f29b`

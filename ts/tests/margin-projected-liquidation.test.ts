@@ -80,8 +80,10 @@ const zecInput = (markPriceTicks: bigint): ProjectedLiquidationInput => ({
   collateralBalanceQuoteLots: 4_358_740_700n,
   portfolioUnsettledFundingQuoteLots: 0n,
   portfolioDiscountedUnrealizedPnlQuoteLots: 103_929_100n,
+  portfolioFillLossQuoteLots: 0n,
   portfolioMaintenanceMarginQuoteLots: 1_819_093_750n,
   targetDiscountedUnrealizedPnlQuoteLots: 103_929_100n,
+  targetFillLossQuoteLots: 0n,
   targetMaintenanceMarginQuoteLots: 1_623_872_500n,
 });
 
@@ -96,7 +98,7 @@ describe("computeProjectedLiquidation", () => {
       { side: "bid", priceTicks: 44_485n, baseLots: 500n },
       { side: "bid", priceTicks: 42_322n, baseLots: 5_045n },
     ]);
-    expect(result.staticLiquidationPriceTicks).toBe(23_067n);
+    expect(result.staticLiquidationPriceTicks).toBe(40_812n);
     expect(result.liquidationPriceTicks).toBe(39_181n);
   });
 
@@ -157,13 +159,13 @@ describe("createProjectedLiquidationCalculator", () => {
     const compute = createProjectedLiquidationCalculator();
 
     const first = compute(zecInput(46_100n), zecMarketParams(46_100n));
-    expect(first.staticLiquidationPriceTicks).toBe(23_067n);
+    expect(first.staticLiquidationPriceTicks).toBe(40_812n);
 
     // At a mark at or below the static boundary the account is already
     // liquidatable, so the cached result no longer applies.
-    const crossed = compute(zecInput(23_067n), zecMarketParams(23_067n));
+    const crossed = compute(zecInput(40_812n), zecMarketParams(40_812n));
     expect(crossed).not.toBe(first);
-    expect(crossed.liquidationPriceTicks).toBe(23_067n);
+    expect(crossed.liquidationPriceTicks).toBe(40_812n);
   });
 
   it("recomputes when account state changes", () => {

@@ -68,6 +68,8 @@ export const getTraderDecoder = (): Decoder<Trader> =>
           traderPreferenceFlags.preferences.disableCollateralSweep,
         disablePositionAuthoritySwap:
           traderPreferenceFlags.preferences.disablePositionAuthoritySwap,
+        disableCollateralDeposit:
+          traderPreferenceFlags.preferences.disableCollateralDeposit,
         positions: entries.positions,
         nativeSolCollateral: entries.nativeSolCollateral,
         spotCollaterals: entries.spotCollaterals,
